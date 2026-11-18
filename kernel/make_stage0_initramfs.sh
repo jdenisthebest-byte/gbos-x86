@@ -1,20 +1,14 @@
 #!/bin/sh
-# Build the stage0 initramfs (the busybox init that mounts the stick and starts Android) from a
+# Build the FideBookOS stage0 initramfs (busybox + fidebook-gui + init + early modules) from a
 # modules_install tree, and copy it where the kernel expects it.
 #
 #   sh kernel/make_stage0_initramfs.sh [MODULES_ROOT] [OUT.cpio]
 #     MODULES_ROOT  a modules_install tree (default /build/modroot_all)
-#     OUT.cpio      where to write it (default /build/out/gbos_stage0.cpio)
-#
-# The module set is kernel/stage0_modules.txt: the modules stage0 can load before Android starts
-# (i915, iwlwifi/iwlmvm/mac80211/cfg80211, the Bluetooth stack, sdhci for eMMC, zram, ...). The
-# rest of the module tree lives on the stick (gbos/modules) and is loaded by usb/hwdetect.sh.
-# The initramfs is embedded in the kernel (CONFIG_INITRAMFS_SOURCE), so the kernel has to be
-# rebuilt after this.
+#     OUT.cpio      where to write it (default /build/out/fidebook_stage0.cpio)
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 MODROOT=${1:-/build/modroot_all}
-OUT=${2:-/build/out/gbos_stage0.cpio}
+OUT=${2:-/build/out/fidebook_stage0.cpio}
 LIST=$ROOT/kernel/stage0_modules.txt
 [ -d "$MODROOT/lib/modules" ] || { echo "no modules in $MODROOT"; exit 1; }
 [ -f "$LIST" ] || { echo "no $LIST"; exit 1; }
@@ -37,7 +31,6 @@ while read -r m; do
 done < "$LIST"
 [ $missing = 0 ] || { echo "$missing module(s) not in $MODROOT"; exit 1; }
 
-# the module metadata (depmod'ed) and the built-in list, so modprobe works in stage0
 for f in "$MODROOT/lib/modules/$VER"/modules.*; do
   [ -f "$f" ] && cp "$f" "$DEST/"
 done

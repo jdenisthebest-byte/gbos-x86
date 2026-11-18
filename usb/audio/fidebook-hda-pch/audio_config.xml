@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='utf-8'?>
 <audio_config>
-	<!-- gbos: Latitude 5300, snd_hda_intel card PCH (ALC3254). Section layout mirrors Google's
+	<!-- fidebook: Latitude 5300, snd_hda_intel card PCH (ALC3254). Section layout mirrors Google's
 	     sof-soundwire config field for field: dras rejects the whole file on a missing field
 	     (e.g. Headphone without JackSwitch).
 	     Analog is PCM 0 (the codec auto-mutes the speaker when the jack is used); HDMI/DP is PCM 3/7/8.

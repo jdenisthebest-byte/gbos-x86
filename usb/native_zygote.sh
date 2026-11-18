@@ -1,9 +1,9 @@
 #!/system/bin/sh
 # native_zygote.sh N: keep Android 17's Native Framework Prototype off, and record what zygote_next holds open.
-# Run by the gbos_nativezygote service from gbos.rc ("on boot"), as root, once per boot. Writes logs/boot-N/native-zygote.txt.
+# Run by the fidebook_nativezygote service from fidebook.rc ("on boot"), as root, once per boot. Writes logs/boot-N/native-zygote.txt.
 #
 # Why: Android 17 can start isolated app processes (Chrome's sandboxed/GPU processes, WebView renderers) through a second zygote,
-# /system/bin/zygote_next, instead of app_zygote. On gbOS86 every SpawnSubspecies child of zygote_next dies in its fd-registry
+# /system/bin/zygote_next, instead of app_zygote. On FideBookOS every SpawnSubspecies child of zygote_next dies in its fd-registry
 # reset ("zygote::file_descriptors: Resetting FileDescriptorRegistry for subspecies" then "Reinitialization", EBADF), so each
 # isolated process fails to start: apps open as blank windows, Chrome's GPU channel times out, and system_server logs 12k-50k
 # "ZygoteProcess: Got error connecting to zygote" lines per boot (Dell Vostro 3400 on R5, HP ENVY x360). Cause (HANDOFF.md
@@ -22,11 +22,11 @@
 # Evidence: for every zygote_next process (a new pid is a restart) it dumps /proc/PID/fd, fdinfo, status and the SELinux
 # context, plus init's own fd table, so the fd the registry rejects can be named from one boot's log.
 #
-# Test hooks (tools/test_native_zygote.sh): GBOS_NZ_LOGDIR, GBOS_NZ_PROC, GBOS_NZ_TICKS (stop after that many 5 s ticks), GBOS_NZ_SLEEP.
+# Test hooks (tools/test_native_zygote.sh): FIDEBOOK_NZ_LOGDIR, FIDEBOOK_NZ_PROC, FIDEBOOK_NZ_TICKS (stop after that many 5 s ticks), FIDEBOOK_NZ_SLEEP.
 N=$1
-L=${GBOS_NZ_LOGDIR:-/postinstall/gbos/logs/boot-$N}
-P=${GBOS_NZ_PROC:-/proc}
-SLEEP=${GBOS_NZ_SLEEP:-5}
+L=${FIDEBOOK_NZ_LOGDIR:-/postinstall/fidebook/logs/boot-$N}
+P=${FIDEBOOK_NZ_PROC:-/proc}
+SLEEP=${FIDEBOOK_NZ_SLEEP:-5}
 O=$L/native-zygote.txt
 NS=android_os
 FLAG=native_framework_prototype
@@ -85,7 +85,7 @@ while :; do
     case " $dumped " in *" $pid "*) ;; *) dump_zygote $pid;; esac
   done
   tick=$((tick + 1))
-  [ -n "$GBOS_NZ_TICKS" ] && [ $tick -ge "$GBOS_NZ_TICKS" ] && break
+  [ -n "$FIDEBOOK_NZ_TICKS" ] && [ $tick -ge "$FIDEBOOK_NZ_TICKS" ] && break
   sleep $SLEEP
 done
 log "native_zygote.sh end"

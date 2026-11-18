@@ -1,9 +1,9 @@
-# gbOS86 stage0 screen reader (Speakup + espeakup). Sourced by stage0_init.sh when gbos/a11y/ is on the stick; stage0 has copied
+# FideBookOS stage0 screen reader (Speakup + espeakup). Sourced by stage0_init.sh when fidebook/a11y/ is on the stick; stage0 has copied
 # this folder to /a11y (RAM) and unmounted the stick, so everything runs from there. Never aborts the boot: every step may fail quietly.
 # The kernel has Speakup built in with the "soft" synthesizer (speakup.synth=soft on the command line); espeakup connects it to
 # espeak-ng, which plays through ALSA. Needs a sound card the kernel brings up by itself (legacy Intel HDA: most laptops).
 # SOF-only machines have none at this point, so there is no speech there (logged as "a11y: no sound card").
-# gbos.cfg: A11Y=0 turns it off; A11Y_MENU_TIMEOUT=N seconds for the boot menu (default 60 with speech).
+# fidebook.cfg: A11Y=0 turns it off; A11Y_MENU_TIMEOUT=N seconds for the boot menu (default 60 with speech).
 A=/a11y
 asr() { $A/lib/ld-musl-x86_64.so.1 --library-path $A/lib "$@"; }
 # Sets _c to the first sound card that is not an HDMI/DisplayPort one, waiting up to $1 seconds for it.
@@ -42,17 +42,17 @@ a11y_start() {
         0x03*) _gpu="$_gpu $(cat $_d/modalias 2>/dev/null)";;
       esac
     done
-    if [ -n "$_def" ] && [ -n "$_gpu" ] && [ -n "$STICK" ] && mount -t vfat -o ro $STICK /gbos 2>/dev/null; then
-      if grep -q '^LOAD_I915=0' /gbos/gbos/gbos.cfg 2>/dev/null; then
+    if [ -n "$_def" ] && [ -n "$_gpu" ] && [ -n "$STICK" ] && mount -t vfat -o ro $STICK /fidebook 2>/dev/null; then
+      if grep -q '^LOAD_I915=0' /fidebook/fidebook/fidebook.cfg 2>/dev/null; then
         log "a11y: LOAD_I915=0, not loading the GPU driver for the sound card"
       else
         log "a11y: sound controller waits for the GPU driver, loading it now ($_gpu)"
-        echo -n /gbos/gbos/firmware > /sys/module/firmware_class/parameters/path 2>/dev/null
+        echo -n /fidebook/fidebook/firmware > /sys/module/firmware_class/parameters/path 2>/dev/null
         modprobe -a $_gpu > /dev/null 2>&1
         a11y_find_card 25
         echo -n > /sys/module/firmware_class/parameters/path 2>/dev/null
       fi
-      umount /gbos 2>/dev/null || umount -l /gbos 2>/dev/null
+      umount /fidebook 2>/dev/null || umount -l /fidebook 2>/dev/null
     fi
   fi
   [ -n "$_c" ] || { log "a11y: no sound card, no speech"; return 1; }

@@ -11,7 +11,7 @@ import re
 import sys
 
 OVERRIDES = {
-    'LOCALVERSION': '"-gbos-whl"', 'LOCALVERSION_AUTO': 'n',
+    'LOCALVERSION': '"-fidebook"', 'LOCALVERSION_AUTO': 'n',
     # Gen9.5 graphics: xe.ko only supports Gen12+, so build i915.
     'DRM_I915': 'm', 'DRM_SIMPLEDRM': 'y', 'SYSFB_SIMPLEFB': 'y',
     # Let rebuilt modules use any export (GBRUNCH found the trimmed list too small).

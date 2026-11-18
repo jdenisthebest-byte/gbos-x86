@@ -1,22 +1,15 @@
 #!/bin/sh
-# gbOS86: one-command build.
+# FideBookOS 1.0 Stable: one-command build.
 #   ./build.sh                     -> interactive menu (auto-tailored for this device, standard, looper, or dualboot)
-#   ./build.sh --auto              -> dist/gbOS86-looper-YYYYMMDD.img (auto-detected host hardware profile, MODE=boot)
-#   ./build.sh --standard          -> dist/gbOS86-YYYYMMDD.img (live USB installer, MODE=ask)
-#   ./build.sh --looper            -> dist/gbOS86-looper-YYYYMMDD.img (persistent /data, MODE=boot)
+#   ./build.sh --auto              -> dist/FideBookOS-1.0-Stable-looper-YYYYMMDD.img (auto-detected host hardware, MODE=boot)
+#   ./build.sh --standard          -> dist/FideBookOS-1.0-Stable.img (live USB + graphical installer, MODE=ask)
+#   ./build.sh --looper            -> dist/FideBookOS-1.0-Stable-looper-YYYYMMDD.img (persistent /data, MODE=boot)
 #   ./build.sh --looper --data-size 32
 #   ./build.sh --dualboot --target /dev/sda -> install directly to disk alongside existing Windows/Linux
 #   ./build.sh -y                  don't ask before downloading (uses standard if not specified)
 #   ./build.sh --dry-run           show what would be downloaded and built, change nothing
 #
-# What it does (each step is skipped when its result already exists, so re-running is cheap and resumable):
-#   1. Google's OS: downloads Google's public Googlebook recovery image (7.7 GB) and extracts only the six partitions
-#      gbOS86 needs (about 8 GB, streamed, so the 19 GB disk image inside is never written to disk).
-#   2. busybox (Debian busybox-static, ~1 MB) via docker.
-#   3. Kernel modules (14 MB), firmware (70 MB) and the SwiftShader software Vulkan driver (AMD GPUs; 6 MB) built from this
-#      repo's sources, from the GitHub release.
-#   4. Assembles the flashable image with tools/make_gbos86_image.sh (the kernel, patched libraries and installer
-#      tools are already in this repository).
+# Assembles the flashable image with tools/make_fidebookos_image.sh.
 # Needs: macOS or Linux, docker (running), python3, curl, tar, xz, ~35 GB free disk.
 set -e
 cd "$(dirname "$0")"
@@ -78,11 +71,11 @@ if [ -z "$BUILD_TYPE" ]; then
     BUILD_TYPE="standard"
     AUTO_TAILOR=0
   else
-    printf '\n================ gbOS86 Host Hardware Profile ================\n'
+    printf '\n============== FideBookOS Host Hardware Profile ==============\n'
     printf '  Device Model:  %s\n' "${DETECTED_DEVICE_MODEL:-Unknown Device}"
     printf '  CPU:           %s\n' "${DETECTED_CPU_NAME:-Unknown CPU}"
     if [ "$DETECTED_CPU_AVX2" = 1 ]; then
-      printf '  CPU Features:  AVX=yes, AVX2=yes (Compatible with gbOS86)\n'
+      printf '  CPU Features:  AVX=yes, AVX2=yes (Compatible with FideBookOS)\n'
     elif [ "$DETECTED_CPU_AVX" = 1 ]; then
       printf '  CPU Features:  AVX=yes, AVX2=NO [WARNING: AVX2 missing; init will panic]\n'
     else
@@ -181,7 +174,7 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 # The module tree has to be the one built with usb/out/BOOTX64.EFI: its directory is named after the kernel's release (usb/hwdetect.sh binds
 # gbos/modules/lib/modules/$(uname -r)) and a tree from another build is rejected by the kernel (module signature, symbol CRCs).
-KREL=$(grep -a -m1 -o '[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*-gbos-whl+\{0,1\} (' usb/out/BOOTX64.EFI 2>/dev/null | sed 's/ ($//')
+KREL=$(grep -a -m1 -o '[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*-fidebook+\{0,1\} (' usb/out/BOOTX64.EFI 2>/dev/null | sed 's/ ($//')
 have_mods() {
   [ -n "$KREL" ] && {
     [ -f "usb/modules/lib/modules/$KREL/kernel/drivers/iio/accel/hid-sensor-accel-3d.ko" ] || \
@@ -261,16 +254,16 @@ else say "    KernelSU manager + ksud: present"; fi
 
 if [ "$BUILD_TYPE" = "dualboot" ]; then
   [ -n "$TARGET_DISK" ] || die "Target disk required for dualboot. Pass --target /dev/sdX"
-  say "4/4 installing gbOS86 in dual-boot mode onto $TARGET_DISK"
+  say "4/4 installing FideBookOS in dual-boot mode onto $TARGET_DISK"
   [ $DRY -eq 1 ] && EXTRA_FLAGS="$EXTRA_FLAGS --dry-run"
   [ "$AUTO_TAILOR" = 1 ] && EXTRA_FLAGS="$EXTRA_FLAGS --auto"
   [ "$(uname -s)" = Linux ] || die "--dualboot partitions a disk with Linux tools (sgdisk, lsblk): run it from Linux"
   sudo sh tools/install_dualboot.sh --target "$TARGET_DISK" --data-size "${DATA_GB}G" $EXTRA_FLAGS
 else
-  say "4/4 building the image ($BUILD_TYPE)"
+  say "4/4 building FideBookOS image ($BUILD_TYPE)"
   MAKE_FLAGS="--type $BUILD_TYPE --data-size $DATA_GB"
   [ "$AUTO_TAILOR" = 1 ] && MAKE_FLAGS="$MAKE_FLAGS --auto"
-  sh tools/make_gbos86_image.sh $MAKE_FLAGS
+  sh tools/make_fidebookos_image.sh $MAKE_FLAGS
   echo
   echo "Done. Flash the .img in dist/ to a USB stick or target drive (balenaEtcher, Rufus, or dd), then boot it."
 fi

@@ -73,3 +73,9 @@ __pycache__/
 # (the kernel only accepts a manager APK with the official signing certificate)
 /usb/ksu/manager.apk
 /usb/ksu/ksud
+
+# Local backups and build scratch
+/bluetooth-v2-backup*/
+/fidebookos-pre-rebrand-backup/
+/magicos10-s23fe/
+/tools/fidebook-setup/out/

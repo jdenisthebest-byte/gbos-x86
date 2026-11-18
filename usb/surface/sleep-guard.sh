@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# sleep-guard.sh: Lid & Sleep Guard + Power Profile Daemon for Surface Laptop 7 (Intel Lunar Lake) on gbOS86
+# sleep-guard.sh: Lid & Sleep Guard + Power Profile Daemon for Surface Laptop 7 (Intel Lunar Lake) on FideBookOS
 # Manages lid close / open events, prevents unhandled s2idle sleep freezes,
 # and dynamically optimizes Intel P-state / EPP power profiles.
 
@@ -8,8 +8,8 @@ if ! grep -qi 'Surface' /sys/class/dmi/id/product_name 2>/dev/null; then
     exit 0
 fi
 
-PROFILE_FILE="/data/local/tmp/gbos_surface_power_profile"
-KSU_PROFILE_FILE="/data/adb/modules/gbos_surface_touchpad_fix/active_profile"
+PROFILE_FILE="/data/local/tmp/fidebook_surface_power_profile"
+KSU_PROFILE_FILE="/data/adb/modules/fidebook_surface_touchpad_fix/active_profile"
 
 if [ -f "$KSU_PROFILE_FILE" ]; then
     PROFILE_FILE="$KSU_PROFILE_FILE"
@@ -102,7 +102,7 @@ apply_cpu_profile() {
 
 sync_app_desired_files() {
   target_prof="$1"
-  for pkg_dir in /data/user/10/com.gbos.surfacepower /data/user/0/com.gbos.surfacepower; do
+  for pkg_dir in /data/user/10/com.fidebook.surfacepower /data/user/0/com.fidebook.surfacepower; do
     [ -d "$pkg_dir" ] || continue
     app_dir="$pkg_dir/files"
     mkdir -p "$app_dir" 2>/dev/null
@@ -116,12 +116,12 @@ sync_app_desired_files() {
   done
 }
 
-echo "gbos_nos2idle" > /sys/power/wake_lock 2>/dev/null
+echo "fidebook_nos2idle" > /sys/power/wake_lock 2>/dev/null
 settings put global lid_behavior 1 2>/dev/null
 
 # Check if User 10 already requested a profile before daemon restart
-if [ -f /data/user/10/com.gbos.surfacepower/files/desired_profile.txt ]; then
-  u10_prof=$(cat /data/user/10/com.gbos.surfacepower/files/desired_profile.txt 2>/dev/null | tr -d ' \r\n')
+if [ -f /data/user/10/com.fidebook.surfacepower/files/desired_profile.txt ]; then
+  u10_prof=$(cat /data/user/10/com.fidebook.surfacepower/files/desired_profile.txt 2>/dev/null | tr -d ' \r\n')
   case "$u10_prof" in
     power|balance_power|balance_performance|performance)
       echo "$u10_prof" > "$PROFILE_FILE" 2>/dev/null
@@ -139,10 +139,10 @@ last_lid="open"
 saved_brt=26786
 
 while true; do
-  echo "gbos_nos2idle" > /sys/power/wake_lock 2>/dev/null
+  echo "fidebook_nos2idle" > /sys/power/wake_lock 2>/dev/null
 
   # Check if companion app requested a profile change
-  for pkg_dir in /data/user/10/com.gbos.surfacepower /data/user/0/com.gbos.surfacepower; do
+  for pkg_dir in /data/user/10/com.fidebook.surfacepower /data/user/0/com.fidebook.surfacepower; do
     [ -d "$pkg_dir" ] || continue
     app_dir="$pkg_dir/files"
     if [ ! -d "$app_dir" ]; then
@@ -236,7 +236,7 @@ while true; do
   bat_cap=$(cat /sys/class/power_supply/BAT*/capacity 2>/dev/null | head -n 1 | tr -d ' \r\n')
   bat_stat=$(cat /sys/class/power_supply/BAT*/status 2>/dev/null | head -n 1 | tr -d ' \r\n')
 
-  for pkg_dir in /data/user/10/com.gbos.surfacepower /data/user/0/com.gbos.surfacepower; do
+  for pkg_dir in /data/user/10/com.fidebook.surfacepower /data/user/0/com.fidebook.surfacepower; do
     app_dir="$pkg_dir/files"
     [ -d "$app_dir" ] || continue
     owner=$(stat -c "%u:%g" "$pkg_dir" 2>/dev/null)

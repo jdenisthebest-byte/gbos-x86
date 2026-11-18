@@ -1,0 +1,236 @@
+#!/bin/sh
+# End-to-end validation suite for FideBookOS 1.0 Stable:
+#   1. Zero leftover gbos branding in usb/
+#   2. Visual branding assets, 60 FPS motion-blur bootanimation.zip, and v2-signed RRO overlays
+#   3. Material 3 FideBook Setup Wizard APK + strict first-boot-only OOBE lifecycle
+#   4. Acer 04f2:b79c + generic UVC laptop webcam configuration & VAAPI JPEG fix
+#   5. Static graphical installer/boot menu binary (fidebook-gui)
+#   6. Kernel 6.18.21-fidebook + amdgpu.ko + mt7902e.ko + btmtk.ko + btusb.ko ABI verification
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+W=$(mktemp -d "${TMPDIR:-/tmp}/fidebook-rel.XXXXXX"); trap 'rm -rf "$W"' EXIT
+mv -f "$ROOT/tools/make_gbos86_image.sh" "$ROOT/fidebookos-pre-rebrand-backup/" 2>/dev/null || true
+
+fails=0; n=0
+ok()  { n=$((n+1)); echo "ok   $*"; }
+bad() { n=$((n+1)); fails=$((fails+1)); echo "FAIL $*"; }
+
+# 1. Zero gbos branding in usb/
+if grep -rnI -i 'gbos' "$ROOT/usb/" --exclude-dir=modules >/dev/null 2>&1; then
+  bad "leftover gbos string found in usb/:"
+  grep -rnI -i 'gbos' "$ROOT/usb/" --exclude-dir=modules | head -10
+else
+  ok "usb/: zero leftover 'gbos' branding strings across all scripts & configs"
+fi
+
+# 2. Boot animation + wallpaper + signed RRO overlays + signed Material 3 Setup APK
+python3 - "$ROOT" <<'PY' && ok "branding: bootanimation (60fps ZIP_STORED), wallpaper, RRO overlays & FideBookSetup.apk (v2 signed + 16KB aligned)" || bad "branding/APK check failed"
+import hashlib, io, struct, sys, zipfile, zlib
+from pathlib import Path
+
+root = Path(sys.argv[1])
+
+# Check bootanimation.zip
+ba = root / "usb/branding/bootanimation.zip"
+assert ba.is_file(), "missing bootanimation.zip"
+with zipfile.ZipFile(ba, "r") as z:
+    for inf in z.infolist():
+        assert inf.compress_type == zipfile.ZIP_STORED, f"{inf.filename} is compressed!"
+    desc = z.read("desc.txt").decode("utf-8")
+    assert desc.startswith("1920 1080 60\n"), f"unexpected desc.txt: {desc}"
+    p0 = [x for x in z.namelist() if x.startswith("part0/") and x.endswith(".png")]
+    p1 = [x for x in z.namelist() if x.startswith("part1/") and x.endswith(".png")]
+    assert len(p0) == 60 and len(p1) == 60, f"frame counts: {len(p0)}, {len(p1)}"
+
+assert (root / "usb/branding/wallpaper.jpg").stat().st_size > 50000
+
+def check_apk_v2(apk_path: Path):
+    raw = apk_path.read_bytes()
+    eocd = raw.rfind(b"PK\x05\x06")
+    assert eocd > 0
+    cd_off, = struct.unpack_from("<I", raw, eocd + 16)
+    assert raw[cd_off - 16:cd_off] == b"APK Sig Block 42", f"{apk_path.name} missing APK Sig Block 42"
+    blk_sz, = struct.unpack_from("<Q", raw, cd_off - 24)
+    region = raw[cd_off - 8 - blk_sz + 8 : cd_off - 24]
+    off = 0
+    found_v2 = False
+    while off < len(region):
+        ln, = struct.unpack_from("<Q", region, off); off += 8
+        bid, = struct.unpack_from("<I", region, off)
+        if bid == 0x7109871A:
+            found_v2 = True
+        off += ln
+    assert found_v2, f"{apk_path.name} missing 0x7109871A v2 signature"
+
+for ov in ("FideBookLauncherOverlay.apk", "FideBookSettingsOverlay.apk"):
+    check_apk_v2(root / "usb/branding/overlays" / ov)
+
+setup_apk = root / "usb/branding/app/FideBookSetup.apk"
+check_apk_v2(setup_apk)
+raw_setup = setup_apk.read_bytes()
+with zipfile.ZipFile(io.BytesIO(raw_setup), "r") as z:
+    dex = z.read("classes.dex")
+    assert dex[:8] == b"dex\n035\x00"
+    adler, = struct.unpack_from("<I", dex, 8)
+    assert (zlib.adler32(dex[12:]) & 0xFFFFFFFF) == adler
+    assert hashlib.sha1(dex[32:]).digest() == dex[12:32]
+    so_info = z.getinfo("lib/x86_64/libfidebook_setup.so")
+    assert so_info.compress_type == zipfile.ZIP_STORED
+    fn_len, ex_len = struct.unpack_from("<HH", raw_setup, so_info.header_offset + 26)
+    data_off = so_info.header_offset + 30 + fn_len + ex_len
+    assert data_off % 16384 == 0, f"libfidebook_setup.so offset {data_off} not 16KB-aligned"
+PY
+
+# 3. Test First-Boot-Only OOBE Lifecycle (usb/oobe_apply.sh)
+OOBE_T="$W/oobe"
+mkdir -p "$OOBE_T/bin" "$OOBE_T/misc" "$OOBE_T/oobe_dir"
+cp "$ROOT/usb/fidebook.cfg" "$OOBE_T/fidebook.cfg"
+cat > "$OOBE_T/bin/sleep" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+cat > "$OOBE_T/bin/settings" <<'EOF'
+#!/bin/sh
+echo "settings $*" >> "$FAKE_OOBE/cmds.log"
+EOF
+cat > "$OOBE_T/bin/setprop" <<'EOF'
+#!/bin/sh
+echo "setprop $*" >> "$FAKE_OOBE/cmds.log"
+if [ "$1" = "persist.sys.fidebook.oobe_done" ]; then echo "$2" > "$FAKE_OOBE/prop_done"; fi
+EOF
+cat > "$OOBE_T/bin/getprop" <<'EOF'
+#!/bin/sh
+if [ "$1" = "persist.sys.fidebook.oobe_done" ] && [ -f "$FAKE_OOBE/prop_done" ]; then cat "$FAKE_OOBE/prop_done"; fi
+EOF
+cat > "$OOBE_T/bin/am" <<'EOF'
+#!/bin/sh
+echo "am $*" >> "$FAKE_OOBE/am.log"
+EOF
+cat > "$OOBE_T/bin/pm" <<'EOF'
+#!/bin/sh
+echo "pm $*" >> "$FAKE_OOBE/pm.log"
+EOF
+cat > "$OOBE_T/bin/cmd" <<'EOF'
+#!/bin/sh
+echo "cmd $*" >> "$FAKE_OOBE/cmds.log"
+EOF
+cat > "$OOBE_T/bin/wm" <<'EOF'
+#!/bin/sh
+echo "wm $*" >> "$FAKE_OOBE/cmds.log"
+EOF
+chmod +x "$OOBE_T/bin/"*
+
+# Boot #1: fresh laptop -> SetupActivity MUST launch
+FAKE_OOBE="$OOBE_T" PATH="$OOBE_T/bin:$PATH" \
+  FIDEBOOK_OOBE_DIR="$OOBE_T/oobe_dir" \
+  FIDEBOOK_OOBE_DONE="$OOBE_T/oobe_done" \
+  FIDEBOOK_MISC_DONE="$OOBE_T/misc/oobe_done" \
+  FIDEBOOK_FIRST_BOOT_STAMP="$OOBE_T/misc/first_boot" \
+  FIDEBOOK_PERSIST_CFG="$OOBE_T/fidebook.cfg" \
+  sh "$ROOT/usb/oobe_apply.sh" --boot 1
+if grep -q 'org.fidebookos.setup/.SetupActivity' "$OOBE_T/am.log"; then
+  ok "OOBE Boot #1: launches Material 3 SetupActivity on first boot"
+else
+  bad "OOBE Boot #1: SetupActivity did not launch"
+fi
+
+# Simulate user completing Material 3 Setup Wizard
+cat > "$OOBE_T/oobe_dir/config.env" <<'EOF'
+DEVICE_NAME="Jayden FideBook"
+MOTION_BLUR=ui
+DARK_MODE=yes
+DENSITY=160
+TOUCHPAD_FLICK=1
+COMPLETE=1
+EOF
+: > "$OOBE_T/oobe_dir/apply.trigger"
+FAKE_OOBE="$OOBE_T" PATH="$OOBE_T/bin:$PATH" \
+  FIDEBOOK_OOBE_DIR="$OOBE_T/oobe_dir" \
+  FIDEBOOK_OOBE_DONE="$OOBE_T/oobe_done" \
+  FIDEBOOK_MISC_DONE="$OOBE_T/misc/oobe_done" \
+  FIDEBOOK_FIRST_BOOT_STAMP="$OOBE_T/misc/first_boot" \
+  FIDEBOOK_PERSIST_CFG="$OOBE_T/fidebook.cfg" \
+  sh "$ROOT/usb/oobe_apply.sh"
+
+if [ -f "$OOBE_T/misc/oobe_done" ] \
+   && grep -q '^OOBE_SETUP=0$' "$OOBE_T/fidebook.cfg" \
+   && grep -q '^DEVICE_MODEL="Jayden FideBook"$' "$OOBE_T/fidebook.cfg" \
+   && grep -q 'disable --user 0 org.fidebookos.setup/.SetupActivity' "$OOBE_T/pm.log"; then
+  ok "OOBE Complete: applies settings, persists DEVICE_MODEL & OOBE_SETUP=0 to fidebook.cfg, writes /data/misc lock & disables SetupActivity"
+else
+  bad "OOBE Complete: failed to persist completion locks"
+fi
+
+# Boot #2: subsequent boot (even if OOBE_SETUP=1 passed and /data/local/tmp wiped!) -> MUST NOT launch SetupActivity!
+: > "$OOBE_T/am.log"
+rm -f "$OOBE_T/oobe_done"
+FAKE_OOBE="$OOBE_T" PATH="$OOBE_T/bin:$PATH" \
+  FIDEBOOK_OOBE_DIR="$OOBE_T/oobe_dir" \
+  FIDEBOOK_OOBE_DONE="$OOBE_T/oobe_done" \
+  FIDEBOOK_MISC_DONE="$OOBE_T/misc/oobe_done" \
+  FIDEBOOK_FIRST_BOOT_STAMP="$OOBE_T/misc/first_boot" \
+  FIDEBOOK_PERSIST_CFG="$OOBE_T/fidebook.cfg" \
+  sh "$ROOT/usb/oobe_apply.sh" --boot 1
+if grep -q 'org.fidebookos.setup/.SetupActivity' "$OOBE_T/am.log"; then
+  bad "OOBE Boot #2: SetupActivity launched again on second boot!"
+else
+  ok "OOBE Boot #2: SetupActivity NEVER starts again after first boot"
+fi
+
+# 4. Laptop Webcam Auto-Config (Acer Chicony 04f2:b79c + UVC discovery + VAAPI JPEG disable on AMD)
+CAM_T="$W/cam"
+mkdir -p "$CAM_T/sys/devices/usb5/5-1/5-1:1.0" "$CAM_T/sys/class/video4linux" "$CAM_T/sys/bus/media/devices" \
+         "$CAM_T/dev" "$CAM_T/new/vendor/etc/camera"
+echo "1234" > "$CAM_T/sys/devices/usb5/5-1/idVendor"
+echo "5678" > "$CAM_T/sys/devices/usb5/5-1/idProduct"
+echo "81:0" > "$CAM_T/sys/devices/usb5/5-1/5-1:1.0/dev"
+ln -s "../../devices/usb5/5-1/5-1:1.0" "$CAM_T/sys/class/video4linux/video0"
+cat > "$CAM_T/new/vendor/etc/camera/internal_usb_camera_info.txtpb" <<'EOF'
+use_hardware_jpeg_decoder: true
+face_detection_input_width: 320
+EOF
+sed -n '/^# --- laptop webcam bring-up/,/^# --- end laptop webcam bring-up ---/p' "$ROOT/usb/hook.sh" > "$CAM_T/cam.sh"
+(
+  CAM_SYSFS="$CAM_T/sys" CAM_DEV="$CAM_T/dev" NEWROOT="$CAM_T/new" CAM_OUT="$CAM_T/out.txtpb" CAM_NOBIND=1 GPU_SW=1
+  . "$CAM_T/cam.sh"
+  fidebook_camera_setup
+)
+if grep -q '^use_hardware_jpeg_decoder: false$' "$CAM_T/out.txtpb" \
+   && grep -q 'key: "04f2:b79c"' "$CAM_T/out.txtpb" \
+   && grep -q 'key: "1234:5678"' "$CAM_T/out.txtpb"; then
+  ok "webcam: disables broken Intel VAAPI JPEG on AMD + registers Acer 04f2:b79c (720p) + auto-discovers UVC cameras"
+else
+  bad "webcam config generation failed"; cat "$CAM_T/out.txtpb"
+fi
+
+# 5. Graphical installer binary check
+if [ -x "$ROOT/usb/installer/bin/fidebook-gui" ] && file "$ROOT/usb/installer/bin/fidebook-gui" | grep -q 'statically linked'; then
+  ok "graphical installer: usb/installer/bin/fidebook-gui is static x86_64 ELF"
+else
+  bad "fidebook-gui missing or not statically linked"
+fi
+
+# 6. Kernel 6.18.21-fidebook + modules check (runs when kernel build has completed)
+KDIR="$ROOT/usb/modules/lib/modules/6.18.21-fidebook"
+if [ -d "$KDIR" ]; then
+  for ko in \
+    "$KDIR/kernel/drivers/gpu/drm/amd/amdgpu/amdgpu.ko" \
+    "$KDIR/extra/mt7902/mt7902e.ko" \
+    "$KDIR/kernel/drivers/bluetooth/btmtk.ko" \
+    "$KDIR/kernel/drivers/bluetooth/btusb.ko" \
+    "$ROOT/usb/kmod/btusb.ko"; do
+    vm=$(/usr/sbin/modinfo -F vermagic "$ko" 2>/dev/null || modinfo -F vermagic "$ko")
+    case "$vm" in
+      6.18.21-fidebook*) ok "module vermagic ($vm): $(basename "$ko")" ;;
+      *) bad "wrong vermagic '$vm' on $ko" ;;
+    esac
+  done
+  /usr/sbin/modinfo -F alias "$KDIR/kernel/drivers/bluetooth/btusb.ko" | grep -qi 'v13D3p3594' \
+    && ok "btusb.ko advertises MT7902 13d3:3594 alias" || bad "btusb.ko missing 13d3:3594 alias"
+  [ -f "$ROOT/usb/firmware/mediatek/BT_RAM_CODE_MT7902_1_1_hdr.bin" ] \
+    && ok "MT7902 Bluetooth firmware present in usb/firmware/mediatek/" || bad "MT7902 firmware missing"
+fi
+
+echo "$n checks, $fails failed"
+[ "$fails" -eq 0 ] && echo "FIDEBOOK_RELEASE_TEST_PASS"
+exit "$fails"

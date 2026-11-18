@@ -1,14 +1,14 @@
 #!/system/bin/sh
 # Speaker sound profile for Surface Laptop 7 (dras DSP: EQ + compressor).
-# Usage (root):  sh /postinstall/gbos/surface/audio-profile.sh flat|balanced|bass|vocal|apply|status
+# Usage (root):  sh /postinstall/fidebook/surface/audio-profile.sh flat|balanced|bass|vocal|apply|status
 #   flat      no processing (stock sound)
 #   balanced  warmer lows, clearer vocals, more air, mild loudness  (default)
 #   bass      stronger low end
 #   vocal     speech / podcasts / video calls
-G=/postinstall/gbos
+G=/postinstall/fidebook
 S=$G/surface
-T=$G/audio/gbos-hda-pch            # template dir: copied into the generated card config at every boot
-L=/vendor/etc/audio/gbos-gen       # live config used by the audio HAL
+T=$G/audio/fidebook-hda-pch            # template dir: copied into the generated card config at every boot
+L=/vendor/etc/audio/fidebook-gen       # live config used by the audio HAL
 P=$S/dsp
 CUR=$S/speaker_profile
 want=${1:-apply}

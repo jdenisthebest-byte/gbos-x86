@@ -1,27 +1,57 @@
 #!/system/bin/sh
-# GBOS System, Performance, RAM and CPU Optimization
-# Configured for PC hardware running gbOS86
+# FideBookOS 1.0 Stable System, GPU, Desktop UI, Wallpaper, Storage & RAM Optimizer
 
-sleep 4
+sleep 3
 
 # ==============================================================================
-# 1. HARDWARE & CPU PERFORMANCE
+# 1. CPU GOVERNOR & APU TDP BALANCING
 # ==============================================================================
-# Set CPU governor to maximum performance to prevent throttling on software rendering
-for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
-    echo performance > "$g" 2>/dev/null
-done
-for g in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do
-    echo performance > "$g" 2>/dev/null
-done
+# - Software rendering (SwiftShader, ro.fidebook.software_rendering=1): lock CPUs to `performance`.
+# - Hardware GPUs (AMD RADV / Intel i915 / xe): select `schedutil` + `balance_performance` so idle CPU
+#   cores free shared 15W APU TDP/thermal budget for the integrated Radeon/Intel GPU to boost higher.
+if [ "$(getprop ro.fidebook.software_rendering)" = 1 ]; then
+    for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+        echo performance > "$g" 2>/dev/null
+    done
+    for e in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do
+        echo performance > "$e" 2>/dev/null
+    done
+else
+    AVAIL_GOV=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors 2>/dev/null)
+    TARGET_GOV=performance
+    case " $AVAIL_GOV " in
+        *" schedutil "*) TARGET_GOV=schedutil ;;
+        *" ondemand "*)  TARGET_GOV=ondemand ;;
+    esac
+    for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+        echo "$TARGET_GOV" > "$g" 2>/dev/null
+    done
+    for e in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do
+        echo balance_performance > "$e" 2>/dev/null || echo performance > "$e" 2>/dev/null
+    done
+fi
 
-# Disable USB autosuspend on mice/keyboards so there is no wake latency
+# Prevent Realtek/AMD HDA audio codec 1-second sleep speaker pop/click on laptops
+if [ -w /sys/module/snd_hda_intel/parameters/power_save ]; then
+    echo 0 > /sys/module/snd_hda_intel/parameters/power_save 2>/dev/null
+fi
+
+# Disable USB autosuspend on input/Bluetooth peripherals so there is zero wake latency
 for d in /sys/bus/usb/devices/*/power/control; do
     echo on > "$d" 2>/dev/null
 done
 
-# Ensure all cpusets are valid for the actual online CPU count (e.g. 0-3 on a 4-thread CPU)
-# Google's powerhint assumes 8 cores (4-7) which fails with EINVAL and starves background tasks
+# NVMe / SSD low-latency I/O queue tuning (non-rotational flash storage only)
+for q in /sys/block/nvme*n*/queue /sys/block/mmcblk*/queue /sys/block/sd*/queue; do
+    [ -d "$q" ] || continue
+    [ "$(cat "$q/rotational" 2>/dev/null)" = "0" ] || continue
+    echo 2 > "$q/rq_affinity" 2>/dev/null
+    echo 0 > "$q/nomerges" 2>/dev/null
+    echo 256 > "$q/read_ahead_kb" 2>/dev/null
+    echo 0 > "$q/iostats" 2>/dev/null
+done
+
+# Configure cpusets dynamically to match online thread count (0..N-1)
 NUM_CPUS=$(nproc 2>/dev/null || echo 4)
 VALID_CPUS="0-$((NUM_CPUS - 1))"
 for cs in /dev/cpuset/*/cpus /dev/cpuset/cpus; do
@@ -29,38 +59,63 @@ for cs in /dev/cpuset/*/cpus /dev/cpuset/cpus; do
 done
 setprop vendor.sys_tuner.disable_cpuset_config true
 
-# Stop OEM proprietary touchpad inhibitor if it is spinning in a 1-second busy loop
+# Stop OEM touchpad inhibitor busy loop
 stop touchpad-inhibitor 2>/dev/null
 
-# Suppress drmhwc 60 FPS gamma log spam that causes SurfaceFlinger frame pacing jitter
+# Suppress drmhwc log spam
 setprop log.tag.drmhwc WARN
 setprop persist.log.tag.drmhwc WARN
 
 # ==============================================================================
-# 2. DISABLE WINDOW BLURS & STREAMLINE ANIMATIONS
+# 2. FIDEBOOKOS BRANDING OVERLAYS, WALLPAPER, BLURS & DESKTOP UI FEATURES
 # ==============================================================================
-# Only while the CPU composites (hook.sh sets ro.gbos.software_rendering=1 then). With a hardware GPU the animations and blur stay at
-# Google's defaults: forcing them off on every boot (builds from 2026-11-04) made the UI look broken and overrode the user's settings.
-if [ "$(getprop ro.gbos.software_rendering)" = 1 ]; then
+# Ensure FideBookOS Dock ("F" icon) and Settings branding RRO overlays are active for all users
+for ov in org.fidebookos.launcher.overlay org.fidebookos.settings.overlay; do
+    cmd overlay enable --user 0 "$ov" 2>/dev/null
+    cmd overlay enable --user 10 "$ov" 2>/dev/null
+done
+
+# Install default FideBookOS Google-Gradient Silk Wallpaper once per /data (preserves user changes later)
+WP=/postinstall/fidebook/branding/wallpaper.jpg
+if [ -f "$WP" ] && [ "$(getprop persist.fidebook.wallpaper_set)" != 1 ]; then
+    for u in 0 10; do
+        if [ -d "/data/system/users/$u" ]; then
+            cp "$WP" "/data/system/users/$u/wallpaper_orig" 2>/dev/null
+            cp "$WP" "/data/system/users/$u/wallpaper" 2>/dev/null
+            chown system:system "/data/system/users/$u/wallpaper_orig" "/data/system/users/$u/wallpaper" 2>/dev/null
+            chmod 0600 "/data/system/users/$u/wallpaper_orig" "/data/system/users/$u/wallpaper" 2>/dev/null
+            restorecon "/data/system/users/$u/wallpaper_orig" "/data/system/users/$u/wallpaper" 2>/dev/null
+        fi
+    done
+    setprop persist.fidebook.wallpaper_set 1 2>/dev/null
+fi
+
+# Window frosted blurs, smooth 0.85x spring motion transitions, predictive back & desktop windowing
+if [ "$(getprop ro.fidebook.software_rendering)" = 1 ]; then
     settings put global disable_window_blurs 1 2>/dev/null
     cmd window disable-blur 1 2>/dev/null
     setprop persist.sys.sf.disable_blurs 1 2>/dev/null
     settings put global window_animation_scale 0 2>/dev/null
     settings put global transition_animation_scale 0 2>/dev/null
     settings put global animator_duration_scale 0 2>/dev/null
-elif [ "$(getprop persist.gbos.anim_restored)" != 1 ]; then
-    # One-time repair for installs that already got the values above written into /data by the 2026-11-04 builds.
+elif [ "$(getprop persist.fidebook.ui_tuned)" != 1 ]; then
     settings put global disable_window_blurs 0 2>/dev/null
     cmd window disable-blur 0 2>/dev/null
     setprop persist.sys.sf.disable_blurs 0 2>/dev/null
-    settings put global window_animation_scale 1 2>/dev/null
-    settings put global transition_animation_scale 1 2>/dev/null
-    settings put global animator_duration_scale 1 2>/dev/null
-    setprop persist.gbos.anim_restored 1 2>/dev/null
+    # Crisp 0.85x spring animation cadence + hardware scroll motion blur
+    settings put global window_animation_scale 0.85 2>/dev/null
+    settings put global transition_animation_scale 0.85 2>/dev/null
+    settings put global animator_duration_scale 0.85 2>/dev/null
+    settings put global enable_freeform_support 1 2>/dev/null
+    settings put global force_resizable_activities 1 2>/dev/null
+    settings put global enable_non_resizable_multi_window 1 2>/dev/null
+    setprop persist.wm.debug.predictive_back 1 2>/dev/null
+    setprop persist.wm.debug.predictive_back_anim 1 2>/dev/null
+    setprop persist.fidebook.ui_tuned 1 2>/dev/null
 fi
 
 # ==============================================================================
-# 3. DISABLE SWAP (Protects storage from wear, latency spikes, and stalls)
+# 3. VM & MEMORY STUTTER PREVENTION (Stable Release Tuning)
 # ==============================================================================
 swapoff -a 2>/dev/null
 if [ -e /sys/block/zram0/reset ]; then
@@ -69,15 +124,15 @@ fi
 rm -rf /data/per_boot/zram_swap /data/vendor/swap 2>/dev/null
 
 sysctl -w vm.swappiness=0 2>/dev/null
+sysctl -w vm.page-cluster=0 2>/dev/null
+sysctl -w vm.compaction_proactiveness=0 2>/dev/null
+sysctl -w vm.watermark_scale_factor=125 2>/dev/null
 sysctl -w vm.dirty_background_ratio=5 2>/dev/null
-sysctl -w vm.dirty_ratio=10 2>/dev/null
-sysctl -w vm.vfs_cache_pressure=100 2>/dev/null
+sysctl -w vm.dirty_ratio=12 2>/dev/null
+sysctl -w vm.vfs_cache_pressure=80 2>/dev/null
 
 # ==============================================================================
-# 4. OPTIMIZE HEADLESS USER 0 (Frees 2.5 - 3.0 GB of RAM)
-# User 0 is headless (system only); User 10 is the interactive human user.
-# Disable duplicate client apps & Google services in User 0 ONLY.
-# User 10 remains 100% untouched so the user can run all apps normally.
+# 4. OPTIMIZE HEADLESS USER 0 (Frees 2.5 - 3.0 GB of RAM; User 10 stays 100% intact)
 # ==============================================================================
 USER0_BLOAT="
 com.google.android.apps.messaging
@@ -101,8 +156,7 @@ for pkg in $USER0_BLOAT; do
 done
 
 # ==============================================================================
-# 5. DISABLE GLOBAL SYSTEM BLOATWARE & TELEMETRY (For All Users)
-# Things that serve zero purpose on a laptop PC (retail demo, telemetry trackers)
+# 5. DISABLE GLOBAL SYSTEM TELEMETRY & NON-LAPTOP STUBS
 # ==============================================================================
 GLOBAL_BLOAT="
 com.google.android.retaildemo
@@ -119,7 +173,7 @@ for pkg in $GLOBAL_BLOAT; do
 done
 
 # ==============================================================================
-# 6. SUPPORT USER BACKGROUND PROCESSES & MULTITASKING (User 10)
+# 6. DESKTOP MULTITASKING & UI THREAD PRIORITY
 # ==============================================================================
 setprop persist.sys.max_cached_processes 64
 setprop ro.sys.fw.bg_apps_limit 64

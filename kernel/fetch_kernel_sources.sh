@@ -38,7 +38,7 @@ else
     "https://android.googlesource.com/kernel/common/+archive/$KSRC_COMMIT.tar.gz"
   got=$(sha "$DL/$KSRC_TAR")
   [ "$got" = "$KSRC_SHA" ] || die "sha256 mismatch for $KSRC_TAR ($got); delete it and retry"
-  docker run --rm -v "$VOL":/build -v "$DL":/dl:ro debian:trixie \
+  docker run --rm -v "$VOL":/build -v "$DL":/dl:ro,z debian:trixie \
     bash -c "set -e; mkdir -p /build/src; tar -xzf /dl/$KSRC_TAR -C /build/src"
 fi
 
@@ -53,7 +53,7 @@ else
   git -C "$DL/clang-prebuilts" sparse-checkout set "$CLANG_DIR"
   # Only the toolchain is needed; the NDK runtimes and the C++ library are not.
   rm -rf "$DL/clang-prebuilts/$CLANG_DIR"/{android_libc++,musl,python3,runtimes_ndk_cxx}
-  docker run --rm -v "$VOL":/build -v "$DL":/dl:ro debian:trixie \
+  docker run --rm -v "$VOL":/build -v "$DL":/dl:ro,z debian:trixie \
     bash -c "set -e; mkdir -p /build/inputs; cp -a /dl/clang-prebuilts/$CLANG_DIR /build/inputs/"
 fi
 
@@ -67,7 +67,7 @@ else
   git -C "$DL/KernelSU" checkout "$KSU_TAG"
   # The kernel side derives its version from the commit count; a shallow clone would
   # report a wrong version, so keep the full history.
-  docker run --rm -v "$VOL":/build -v "$DL":/dl:ro debian:trixie \
+  docker run --rm -v "$VOL":/build -v "$DL":/dl:ro,z debian:trixie \
     bash -c "set -e; rm -rf /build/inputs/KernelSU; cp -a /dl/KernelSU /build/inputs/KernelSU; chown -R root:root /build/inputs/KernelSU"
 fi
 

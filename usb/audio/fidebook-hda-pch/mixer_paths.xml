@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='utf-8'?>
 <mixer>
-	<!-- gbos: HDA controls start muted at volume 0; unmute them. Controls the codec
+	<!-- fidebook: HDA controls start muted at volume 0; unmute them. Controls the codec
 	     doesn't have are skipped by audio_route. -->
 	<ctl name="Master Playback Switch" value="1" />
 	<ctl name="Master Playback Volume" value="87" />

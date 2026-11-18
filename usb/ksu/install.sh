@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# KernelSU userspace setup. Started by gbos.rc (post-fs-data and again after boot_completed).
+# KernelSU userspace setup. Started by fidebook.rc (post-fs-data and again after boot_completed).
 #
 # Two things live on the Android side of KernelSU:
 #   /data/adb/ksud      the daemon the kernel starts (it runs "su" for allowed apps)
@@ -7,9 +7,9 @@
 #                       certificate is the official one, so the APK from the KernelSU release is
 #                       used (a Play Store copy is signed by Google and would be rejected)
 #
-# Both come from the stick (gbos/ksu/, installed by build.sh) and are copied into /data, which
+# Both come from the stick (fidebook/ksu/, installed by build.sh) and are copied into /data, which
 # is persistent on an NVMe install and a tmpfs on a live boot.
-G=/postinstall/gbos
+G=/postinstall/fidebook
 N=$1
 MANAGER=${2:-1}
 LOG=$G/logs/boot-$N/ksu.txt
@@ -20,7 +20,7 @@ mkdir -p "$(dirname "$LOG")"
 : > "$LOG"
 say() { echo "$*" >> "$LOG"; echo "ksu: $*"; }
 
-# KSU_MANAGER=0 in gbos.cfg: the kernel has KernelSU, but no app is installed (the daemon still is).
+# KSU_MANAGER=0 in fidebook.cfg: the kernel has KernelSU, but no app is installed (the daemon still is).
 if [ "$MANAGER" = 0 ]; then
   say "manager app not installed (KSU_MANAGER=0)"
   exit 0
@@ -35,7 +35,7 @@ if [ -f $G/ksu/ksud ]; then
     say "ksud already in /data/adb"
   fi
 else
-  say "no ksud on the stick (gbos/ksu/ksud)"
+  say "no ksud on the stick (fidebook/ksu/ksud)"
 fi
 
 # 2. the manager app. pm needs the package manager, which only exists after the framework is up,
@@ -50,7 +50,7 @@ if [ -f $G/ksu/manager.apk ]; then
     rm -f /data/local/tmp/ksu-manager.apk
   fi
 else
-  say "no manager APK on the stick (gbos/ksu/manager.apk)"
+  say "no manager APK on the stick (fidebook/ksu/manager.apk)"
 fi
 
 # 3. what the kernel thinks of it

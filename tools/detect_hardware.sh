@@ -1,5 +1,5 @@
 #!/bin/sh
-# detect_hardware.sh: Probe host system hardware and provide tailored gbOS86 configuration.
+# detect_hardware.sh: Probe host system hardware and provide tailored FideBookOS configuration.
 # Can be sourced (defines variables and functions) or executed directly (prints hardware report).
 
 detect_host_hardware() {
@@ -255,7 +255,7 @@ detect_host_hardware() {
   fi
 }
 
-# Apply detected settings directly into a gbos.cfg file
+# Apply detected settings directly into a fidebook.cfg file
 apply_hardware_config() {
   _cfg="$1"
   [ -f "$_cfg" ] || { echo "apply_hardware_config: $_cfg not found" >&2; return 1; }
@@ -335,11 +335,11 @@ apply_hardware_config() {
 
 # Print a formatted human-readable report
 print_hardware_report() {
-  printf '\n================ gbOS86 Host Hardware Profile ================\n'
+  printf '\n============== FideBookOS Host Hardware Profile ==============\n'
   printf '  Device Model:  %s\n' "${DETECTED_DEVICE_MODEL:-Unknown Device}"
   printf '  CPU:           %s\n' "${DETECTED_CPU_NAME:-Unknown CPU}"
   if [ "$DETECTED_CPU_AVX2" = 1 ]; then
-    printf '  CPU Features:  AVX=yes, AVX2=yes (Fully compatible with gbOS86)\n'
+    printf '  CPU Features:  AVX=yes, AVX2=yes (Fully compatible with FideBookOS)\n'
   elif [ "$DETECTED_CPU_AVX" = 1 ]; then
     printf '  CPU Features:  AVX=yes, AVX2=NO [WARNING: AVX2 missing; AOSP init will SIGILL]\n'
   else

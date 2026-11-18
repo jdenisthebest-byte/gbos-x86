@@ -1,68 +1,97 @@
 #!/bin/busybox sh
-# gbOS86 stage0: find the gbOS86 volume (USB stick or NVMe/eMMC install), show the boot menu, log
-# everything to it, mount the lapis erofs images, create dm devices, switch to Android init.
+# FideBookOS stage0: find the FideBookOS volume (USB stick or NVMe/eMMC/SATA install), show the graphical
+# boot menu, mount the OS erofs images, create dm devices, and switch_root to Android init.
 export PATH=/bin:/sbin
 /bin/busybox --install -s /bin
 mount -t proc proc /proc; mount -t sysfs sysfs /sys; mount -t tmpfs -o mode=0755 tmpfs /dev
-# Device nodes BEFORE any redirect: on the empty /dev tmpfs a "2>/dev/null" creates /dev/null as a regular file, the mknod then fails,
-# and Android inherits the file (zygote_next rejects fds 0-2 in every SpawnSubspecies child: HANDOFF.md 2026-11-16). hook.sh repairs it too.
+# Device nodes BEFORE any redirect so /dev/null is always a character device (1:3), never a regular file.
 mknod -m 600 /dev/console c 5 1; mknod -m 600 /dev/kmsg c 1 11; mknod -m 666 /dev/null c 1 3
 mknod -m 620 /dev/tty0 c 4 0; mknod -m 620 /dev/tty1 c 4 1
 echo "1 1 1 1" > /proc/sys/kernel/printk 2>/dev/null || true
 exec </dev/console >/dev/console 2>&1
-log() { echo "<7>gbos-stage0: $*" > /dev/kmsg; }
+log() { echo "<7>fidebook-stage0: $*" > /dev/kmsg; }
 shell() {
   log "DROPPING TO SHELL ($1). type 'exit' to continue boot."
   setsid cttyhack sh </dev/tty1 >/dev/tty1 2>&1
 }
 fail() { log "FATAL: $*"; shell "failure"; }
 
-log "=== gbOS86 boot, kernel $(uname -r) ==="
+log "=== FideBookOS 1.0 Stable boot, kernel $(uname -r) ==="
 mdev -s
 mknod -m 660 /dev/loop-control c 10 237 2>/dev/null
 for i in $(seq 0 15); do mknod -m 660 /dev/loop$i b 7 $i 2>/dev/null; done
-mkdir -p -m 0755 /dev/socket /dev/block /dev/pts /dev/dm-user /dev/mapper
+mkdir -p -m 0755 /dev/socket /dev/block /dev/pts /dev/dm-user /dev/mapper /dev/input /dev/dri
 mknod -m 600 /dev/mapper/control c 10 236; mknod -m 600 /dev/device-mapper c 10 236
 
-# eMMC is the internal disk of many small laptops: its controller driver is a module (the NVMe driver is built in), so load it before
-# looking for the volume. Silent if there is no such controller; coldplug (hwdetect) would otherwise only load it after boot.
+# Ensure /dev/fb0 and /dev/input/event* exist early for the FideBookOS Graphical Boot Menu
+if [ ! -c /dev/fb0 ] && [ -f /sys/class/graphics/fb0/dev ]; then
+  _fb=$(cat /sys/class/graphics/fb0/dev)
+  mknod -m 0660 /dev/fb0 c ${_fb%:*} ${_fb#*:} 2>/dev/null || true
+fi
+for _ev in /sys/class/input/event*; do
+  [ -f "$_ev/dev" ] || continue
+  _en=${_ev##*/}; _ed=$(cat "$_ev/dev")
+  [ -c "/dev/input/$_en" ] || mknod -m 0660 "/dev/input/$_en" c ${_ed%:*} ${_ed#*:} 2>/dev/null || true
+done
+for _c in /sys/class/drm/card[0-9]*; do
+  [ -f "$_c/dev" ] || continue
+  _cn=${_c##*/}; _cd=$(cat "$_c/dev")
+  [ -c "/dev/dri/$_cn" ] || mknod -m 0660 "/dev/dri/$_cn" c ${_cd%:*} ${_cd#*:} 2>/dev/null || true
+done
+
 modprobe -q sdhci-pci 2>/dev/null && log "sdhci-pci loaded (eMMC/SD controller)"
-# Realtek PCI card readers (Latitude 5300: rtsx_pci_sdmmc) are not sdhci: without this the SD card holding the image is invisible
-# here ("mmcblk missing"; Android reads the card fine once coldplug loads the same driver). Pulls in rtsx_pci as a dependency.
 modprobe -q rtsx_pci_sdmmc 2>/dev/null && log "rtsx_pci_sdmmc loaded (Realtek SD card reader)"
 
-# Find the gbos volume: the USB stick (label GBOS) or an NVMe/eMMC install (label GBOSSYS, made by
-# gbos/install.sh). The stick wins when present, unless the NVMe install exists and the stick's
-# gbos.cfg doesn't ask for it (MODE=install or BOOT_FROM=stick). NVMe shows up long before USB,
-# so give the stick a few seconds after GBOSSYS appears.
-log "waiting for LABEL=GBOS (USB) or LABEL=GBOSSYS (NVMe) ..."
+# Find the FideBookOS volume: USB stick (LABEL=FIDEBOOK) or internal SSD install (LABEL=FIDESYS).
+log "waiting for LABEL=FIDEBOOK (USB) or LABEL=FIDESYS (SSD) ..."
 STICK=; SYS=; n=0
 for i in $(seq 1 60); do
   mdev -s
-  STICK=$(findfs LABEL=GBOS 2>/dev/null)
-  SYS=$(findfs LABEL=GBOSSYS 2>/dev/null)
+  STICK=$(findfs LABEL=FIDEBOOK 2>/dev/null)
+  SYS=$(findfs LABEL=FIDESYS 2>/dev/null)
   [ -n "$STICK" ] && break
   [ -n "$SYS" ] && { n=$((n+1)); [ $n -ge 6 ] && break; }
   sleep 1
 done
-[ -n "$STICK$SYS" ] || fail "no GBOS (USB) or GBOSSYS (NVMe) volume after 60s (block devices: $(ls /sys/class/block | tr '\n' ' '))"
-mkdir -p /gbos
+[ -n "$STICK$SYS" ] || fail "no FIDEBOOK (USB) or FIDESYS (SSD) volume after 60s (block devices: $(ls /sys/class/block | tr '\n' ' '))"
+mkdir -p /fidebook
 DEV=$STICK; FROM=stick; SELMODE=
-# gbOS86 boot menu, shown when booting from the stick. The stick's gbos.cfg can skip it:
-#   MODE=install -> installer/updater, MODE=live (or BOOT_FROM=stick) -> live from the stick,
-#   MODE=boot -> the NVMe install if there is one, else live. Unset/MODE=ask -> menu.
+
 boot_menu() {
   def=1; [ -n "$SYS" ] && def=3
   mt=${MENU_T:-15}
+  # Refresh input devices in case USB keyboard/mouse enumerated during disk wait
+  for _ev in /sys/class/input/event*; do
+    [ -f "$_ev/dev" ] || continue
+    _en=${_ev##*/}; _ed=$(cat "$_ev/dev")
+    [ -c "/dev/input/$_en" ] || mknod -m 0660 "/dev/input/$_en" c ${_ed%:*} ${_ed#*:} 2>/dev/null || true
+  done
+  if [ -x /bin/fidebook-gui ] && [ ! -f /a11y/active ]; then
+    if [ -n "$SYS" ]; then
+      c=$(/bin/fidebook-gui menu "$def" "$mt" "FideBookOS" "Select how you want to start FideBookOS 1.0 Stable" \
+          "Try FideBookOS Live|Run directly from this USB drive (nothing on your laptop is modified)" \
+          "Install or Update FideBookOS|Launch the FideBookOS Graphical Installer" \
+          "Boot Installed FideBookOS|Start FideBookOS from your internal SSD") && gui_ok=1 || gui_ok=0
+    else
+      c=$(/bin/fidebook-gui menu "$def" "$mt" "FideBookOS" "Select how you want to start FideBookOS 1.0 Stable" \
+          "Try FideBookOS Live|Run directly from this USB drive (nothing on your laptop is modified)" \
+          "Install FideBookOS|Launch the FideBookOS Graphical Installer") && gui_ok=1 || gui_ok=0
+    fi
+    if [ "$gui_ok" = 1 ] && [ -n "$c" ]; then
+      case "$c" in 1|2) ;; 3) [ -n "$SYS" ] || c=$def;; *) c=$def;; esac
+      log "graphical boot menu: choice $c (default $def)"
+      CHOICE=$c
+      return 0
+    fi
+  fi
   chvt 1 2>/dev/null; clear > /dev/tty1 2>/dev/null
   sleep 1
-  # Discard any residual keystrokes (e.g. Enter pressed in GRUB)
   while read -t 1 -r _junk < /dev/tty1 2>/dev/null; do :; done
   {
-    echo; echo "   gbOS86"; echo "   ------"; echo
-    echo "   1) Run gbOS86 live from this USB (nothing is saved)"
-    echo "   2) Install or update gbOS86 on this laptop's internal SSD"
-    [ -n "$SYS" ] && echo "   3) Boot the installed gbOS86"
+    echo; echo "   FideBookOS 1.0 Stable"; echo "   ---------------------"; echo
+    echo "   1) Try FideBookOS live from this USB (nothing is saved)"
+    echo "   2) Install or update FideBookOS on this laptop's internal SSD"
+    [ -n "$SYS" ] && echo "   3) Boot the installed FideBookOS"
     echo; printf "   Choose 1-%s [default %s in %s s]: " "$([ -n "$SYS" ] && echo 3 || echo 2)" $def $mt
   } > /dev/tty1
   c=; read -t $mt -r c < /dev/tty1; echo > /dev/tty1
@@ -70,18 +99,17 @@ boot_menu() {
   log "boot menu: choice $c (default $def)"
   CHOICE=$c
 }
+
 if [ -n "$STICK" ]; then
   CFGMODE=; MENU_T=
-  mount -t vfat -o ro $STICK /gbos 2>/dev/null && {
-    CFGMODE=$(sed -n 's/^MODE=//p' /gbos/gbos/gbos.cfg 2>/dev/null | tail -1)
-    grep -q '^BOOT_FROM=stick' /gbos/gbos/gbos.cfg 2>/dev/null && CFGMODE=live
-    # Screen reader (Speakup + espeakup, gbos/a11y/ on the stick, see usb/a11y/start.sh): copy it to RAM so the stick can be unmounted,
-    # and give the menu longer (60 s) when it speaks. gbos.cfg: A11Y=0 off, A11Y_MENU_TIMEOUT=seconds.
-    if [ -f /gbos/gbos/a11y/start.sh ] && ! grep -q '^A11Y=0' /gbos/gbos/gbos.cfg 2>/dev/null; then
-      mkdir -p /a11y && cp -a /gbos/gbos/a11y/. /a11y/ 2>/dev/null
-      MENU_T=$(sed -n 's/^A11Y_MENU_TIMEOUT=\([0-9][0-9]*\)$/\1/p' /gbos/gbos/gbos.cfg 2>/dev/null | tail -1); MENU_T=${MENU_T:-60}
+  mount -t vfat -o ro $STICK /fidebook 2>/dev/null && {
+    CFGMODE=$(sed -n 's/^MODE=//p' /fidebook/fidebook/fidebook.cfg 2>/dev/null | tail -1)
+    grep -q '^BOOT_FROM=stick' /fidebook/fidebook/fidebook.cfg 2>/dev/null && CFGMODE=live
+    if [ -f /fidebook/fidebook/a11y/start.sh ] && ! grep -q '^A11Y=0' /fidebook/fidebook/fidebook.cfg 2>/dev/null; then
+      mkdir -p /a11y && cp -a /fidebook/fidebook/a11y/. /a11y/ 2>/dev/null
+      MENU_T=$(sed -n 's/^A11Y_MENU_TIMEOUT=\([0-9][0-9]*\)$/\1/p' /fidebook/fidebook/fidebook.cfg 2>/dev/null | tail -1); MENU_T=${MENU_T:-60}
     fi
-    umount /gbos
+    umount /fidebook
   }
   [ -f /a11y/start.sh ] && { log "a11y: starting the screen reader"; . /a11y/start.sh; [ -f /a11y/active ] || MENU_T=; }
   case "$CFGMODE" in
@@ -98,29 +126,29 @@ if [ -n "$STICK" ]; then
 elif [ -n "$SYS" ]; then
   DEV=$SYS; FROM=nvme
 fi
-log "found gbos volume on $FROM at $DEV (stick=${STICK:-none} nvme=${SYS:-none})"
-mount -t vfat -o rw,flush,umask=000 $DEV /gbos || fail "mount $DEV failed"
-G=/gbos/gbos
-cp /bin/busybox /gbos/busybox 2>/dev/null
+log "found FideBookOS volume on $FROM at $DEV (stick=${STICK:-none} nvme=${SYS:-none})"
+mount -t vfat -o rw,flush,umask=000 $DEV /fidebook || fail "mount $DEV failed"
+G=/fidebook/fidebook
+cp /bin/busybox /fidebook/busybox 2>/dev/null
 
-# Boot-numbered log directory on the stick
+# Boot-numbered log directory
 N=1; while [ -e $G/logs/boot-$N ]; do N=$((N+1)); done
 L=$G/logs/boot-$N; mkdir -p $L
-log "logging to USB: gbos/logs/boot-$N/kmsg.log"
-# Logger keeps running after switch_root: open kmsg fd now, use busybox from the stick.
-# Loops end (instead of spinning) if the stick becomes unreachable, e.g. SELinux denial.
-( exec 3</dev/kmsg; while /gbos/busybox cat <&3 >> $L/kmsg.log || /gbos/busybox sleep 1; do :; done ) &
-( while /gbos/busybox sleep 5; do /gbos/busybox sync; done ) &
+log "logging to volume: fidebook/logs/boot-$N/kmsg.log"
 
-# Config file on the stick (edit from any computer)
-SHELL_AT=none; LOAD_I915=auto; LOAD_WIFI=0; EXTRA_SLEEP=0; MODE=boot
-[ -f $G/gbos.cfg ] && . $G/gbos.cfg && log "loaded gbos.cfg: MODE=$MODE SHELL_AT=$SHELL_AT LOAD_I915=$LOAD_I915 LOAD_WIFI=$LOAD_WIFI"
-# The boot menu's choice wins over gbos.cfg's MODE (ask/live are menu-level settings).
+# Config file (edit from any computer)
+SHELL_AT=none; LOAD_I915=auto; LOAD_WIFI=0; EXTRA_SLEEP=0; MODE=boot; DEBUG_TELEMETRY=0
+[ -f $G/fidebook.cfg ] && . $G/fidebook.cfg && log "loaded fidebook.cfg: MODE=$MODE DEBUG_TELEMETRY=${DEBUG_TELEMETRY:-0}"
 [ -n "$SELMODE" ] && MODE=$SELMODE
-# Reset temporary one-shot MODE=live back to MODE=ask on USB stick so future boots prompt the user
-[ "$FROM" = stick ] && [ -f $G/gbos.cfg ] && grep -q '^MODE=live' $G/gbos.cfg 2>/dev/null && sed -i 's/^MODE=live/MODE=ask/' $G/gbos.cfg 2>/dev/null || true
+[ "$FROM" = stick ] && [ -f $G/fidebook.cfg ] && grep -q '^MODE=live' $G/fidebook.cfg 2>/dev/null && sed -i 's/^MODE=live/MODE=ask/' $G/fidebook.cfg 2>/dev/null || true
 case "$MODE" in install) ;; *) MODE=boot;; esac
 [ $FROM = nvme ] && MODE=boot
+
+# Start continuous kmsg logger; in production mode (DEBUG_TELEMETRY=0) avoid aggressive 5s global sync wear
+( exec 3</dev/kmsg; while /fidebook/busybox cat <&3 >> $L/kmsg.log || /fidebook/busybox sleep 2; do :; done ) &
+if [ "${DEBUG_TELEMETRY:-0}" = 1 ]; then
+  ( while /fidebook/busybox sleep 5; do /fidebook/busybox sync; done ) &
+fi
 
 # Hardware inventory
 {
@@ -133,6 +161,7 @@ case "$MODE" in install) ;; *) MODE=boot;; esac
   done
   echo "== block"; ls -l /sys/class/block/
   echo "== fb/drm"; ls /sys/class/graphics /sys/class/drm 2>&1
+  echo "== video4linux"; ls -l /sys/class/video4linux 2>&1
 } > $L/hw.txt 2>&1
 mount -t pstore pstore /sys/fs/pstore 2>/dev/null && cp -r /sys/fs/pstore $L/pstore-prev 2>/dev/null
 log "hardware inventory written (hw.txt)"
@@ -142,23 +171,21 @@ log "hardware inventory written (hw.txt)"
 # Universal dynamic hardware bring-up via modalias coldplugging
 if [ "$HWDETECT" != 0 ] && [ -f $G/hwdetect.sh ] && [ -d $G/modules/lib/modules ]; then
   . $G/hwdetect.sh
-  gbos_hwdetect 5
+  fidebook_hwdetect 5
 elif [ "$LOAD_I915" = 1 ]; then
-  # Fallback for minimal sticks without modules tree
   log "modprobe i915"
   modprobe i915 && log "i915 loaded" || log "i915 load FAILED rc=$?"
   sleep 2; mdev -s
 fi
 
-# Install to NVMe instead of booting (gbos.cfg MODE=install on the stick). install.sh never returns.
+# Install to SSD instead of booting
 if [ "$MODE" = install ]; then
-  [ -f $G/install.sh ] || fail "MODE=install but gbos/install.sh is missing"
-  log "MODE=install: running gbos/install.sh"; . $G/install.sh
+  [ -f $G/install.sh ] || fail "MODE=install but fidebook/install.sh is missing"
+  log "MODE=install: running fidebook/install.sh"; . $G/install.sh
   fail "install.sh returned"
 fi
 
-# Android partitions. Preferred: gbos/super.img (liblp dynamic partitions, layout in
-# super.layout: "name start_sector num_sectors"). Fallback: separate gbos/<name>.img files.
+# Android partitions (super.img or separate erofs images)
 mkdir -p /new /dev/block/by-name
 dmctl() { LD_LIBRARY_PATH=/system/lib64/bootstrap:/system/lib64 chroot /new /system/bin/bootstrap/linker64 /system/bin/dmctl "$@"; }
 target() { case $1 in system_a) echo /new;; *) echo /new/${1%_a};; esac; }
@@ -167,7 +194,7 @@ if [ -f $G/super.img ] && [ -f $G/super.layout ]; then
   losetup -r /dev/loop7 $G/super.img || fail "losetup super.img failed"
   mknod -m 600 /dev/block/loop7 b 7 7 2>/dev/null; ln -sf /dev/block/loop7 /dev/block/by-name/super
   i=0
-  while read n start len; do  # system_a is first, so / is mounted before the others
+  while read n start len; do
     t=$(target $n); mkdir -p $t 2>/dev/null
     losetup -r -o $((start * 512)) /dev/loop$i $G/super.img && mount -t erofs -o ro /dev/loop$i $t \
       && log "mounted $n (super @ sector $start) -> $t" || { log "mount $n FAILED"; [ $n = system_a ] && fail "system mount failed"; }
@@ -199,16 +226,12 @@ fi
 umount /new/sys; umount /new/proc; umount /new/dev
 mdev -s
 
-[ -f $G/hook.sh ] && { log "running gbos/hook.sh"; . $G/hook.sh; }
+[ -f $G/hook.sh ] && { log "running fidebook/hook.sh"; . $G/hook.sh; }
 
 [ "$SHELL_AT" = pre_android ] && shell "SHELL_AT=pre_android (Android root at /new)"
 
-# /data and /metadata: the NVMe install's ext4 partitions (persistent), else tmpfs (fresh each boot).
-# ext4 is made without the encrypt feature, so vold behaves as it did on tmpfs (no fscrypt).
+# /data and /metadata: persistent ext4 partitions on SSD install, else tmpfs in Live USB mode
 DATA=; META=
-# Find a data partition by ext4 label, else by GPT partition name (PARTNAME in sysfs) on the same disk as the system partition. A hand-made
-# or re-made partition (dual-boot users resize things in Windows/GParted) often keeps the GPT name but has no ext4 label; without this
-# fallback /data silently became tmpfs. Only a partition that already holds ext4 is used (checked by the mount below); nothing is formatted here.
 find_part() {
   _p=$(findfs LABEL=$1 2>/dev/null); [ -n "$_p" ] && { echo "$_p"; return; }
   _pd=$(basename "$(readlink -f /sys/class/block/$(basename $DEV)/.. 2>/dev/null)" 2>/dev/null)
@@ -219,11 +242,8 @@ find_part() {
   done
 }
 if [ $FROM = nvme ]; then
-  DATA=$(find_part GBOS_DATA); META=$(find_part GBOS_META)
-  [ -n "$DATA" ] && log "data partition: $DATA (label GBOS_DATA: $(findfs LABEL=GBOS_DATA 2>/dev/null || echo 'no, found by GPT name'))" \
-    || log "data partition: none (no ext4 label GBOS_DATA and no GPT partition named GBOS_DATA on the system disk)"
-  # A dual-boot install (installer mode 1) has no GBOS_META partition: /metadata is the 64 MB ext4 image gbos/metadata.img inside GBOSSYS.
-  # loop12 is free in both layouts (0-5 and 7 are super.img, 8-11 the separate images, 6 the fake boot disk).
+  DATA=$(find_part FIDE_DATA); META=$(find_part FIDE_META)
+  [ -n "$DATA" ] && log "data partition: $DATA" || log "data partition: none (FIDE_DATA not found)"
   if [ -n "$DATA" ] && [ -z "$META" ] && [ -f $G/metadata.img ]; then
     if losetup /dev/loop12 $G/metadata.img 2>/dev/null; then META=/dev/loop12; log "metadata: image $G/metadata.img on loop12"
     else log "metadata: losetup of $G/metadata.img FAILED"; fi
@@ -236,28 +256,26 @@ if [ -n "$DATA" ] && [ -n "$META" ]; then
     || { log "metadata ext4 mount FAILED, using tmpfs"; mount -t tmpfs tmpfs /new/metadata; }
   if mount -t ext4 -o noatime,nosuid,nodev $DATA /new/data; then
     log "data: ext4 $DATA ($(df -h /new/data | awk 'NR==2{print $4}') free)"
-    [ -e /new/data/.gbos_init ] || { chown 1000:1000 /new/data; chmod 0771 /new/data; : > /new/data/.gbos_init; }
+    [ -e /new/data/.fidebook_init ] || { chown 1000:1000 /new/data; chmod 0771 /new/data; : > /new/data/.fidebook_init; }
   else
     log "data ext4 mount FAILED, using tmpfs"; mount -t tmpfs -o mode=0771 tmpfs /new/data
   fi
 else
   mount -t tmpfs -o mode=0771 tmpfs /new/data
   mount -t tmpfs tmpfs /new/metadata
-  log "data/metadata: tmpfs (not persistent)"
+  log "data/metadata: tmpfs (live session)"
 fi
 mount -t devpts devpts /dev/pts -o mode=0620,ptmxmode=0666 2>/dev/null
 mknod -m 666 /dev/ptmx c 5 2 2>/dev/null; mknod -m 666 /dev/zero c 1 5 2>/dev/null
 mknod -m 666 /dev/random c 1 8 2>/dev/null; mknod -m 666 /dev/urandom c 1 9 2>/dev/null
 
-# Ensure all DRM character devices exist in /dev/dri with permissions 0666
+# Ensure DRM and V4L2 camera device nodes exist in /dev with proper permissions
 mkdir -p -m 0755 /dev/dri
 for _c in /sys/class/drm/card[0-9]* /sys/class/drm/renderD[0-9]*; do
   [ -f "$_c/dev" ] || continue
-  _name=${_c##*/}
-  _dev=$(cat "$_c/dev")
+  _name=${_c##*/}; _dev=$(cat "$_c/dev")
   [ -c "/dev/dri/$_name" ] || mknod -m 0666 "/dev/dri/$_name" c ${_dev%:*} ${_dev#*:}
 done
-# Point /dev/dri/card0 at active display GPU (e.g. card1 if simpledrm took card0)
 _prim=
 for _s in /sys/class/drm/card*-*/status; do
   [ -f "$_s" ] || continue
@@ -276,15 +294,27 @@ if [ -n "$_prim" ] && [ "$_prim" != "card0" ] && [ -f "/sys/class/drm/$_prim/dev
   _pdev=$(cat "/sys/class/drm/$_prim/dev")
   rm -f /dev/dri/card0
   mknod -m 0666 /dev/dri/card0 c ${_pdev%:*} ${_pdev#*:}
-  log "drm: primary display on $_prim ($_pdev), mapped to /dev/dri/card0"
+  log "primary display on $_prim ($_pdev), mapped to /dev/dri/card0"
 fi
 chmod 0666 /dev/dri/* 2>/dev/null || true
 
-dmesg > $L/stage0-dmesg.txt; sync
-sleep $EXTRA_SLEEP
+# Create V4L2 webcam & media controller device nodes (/dev/video*, /dev/media*)
+for _v in /sys/class/video4linux/video*; do
+  [ -f "$_v/dev" ] || continue
+  _vn=${_v##*/}; _vd=$(cat "$_v/dev")
+  [ -c "/dev/$_vn" ] || mknod -m 0666 "/dev/$_vn" c ${_vd%:*} ${_vd#*:} 2>/dev/null || true
+done
+for _m in /sys/bus/media/devices/media*; do
+  [ -f "$_m/dev" ] || continue
+  _mn=${_m##*/}; _md=$(cat "$_m/dev")
+  [ -c "/dev/$_mn" ] || mknod -m 0666 "/dev/$_mn" c ${_md%:*} ${_md#*:} 2>/dev/null || true
+done
+
+[ "${EXTRA_SLEEP:-0}" -gt 0 ] 2>/dev/null && sleep $EXTRA_SLEEP
 [ -f /a11y/stop.sh ] && . /a11y/stop.sh
+dmesg > $L/stage0-dmesg.txt 2>&1
+sync
+log "=== switch_root -> /new/system/bin/init selinux_setup ==="
 mount --move /dev /new/dev; mount --move /proc /new/proc; mount --move /sys /new/sys
-mount -t selinuxfs selinuxfs /new/sys/fs/selinux
-for d in mnt debug_ramdisk second_stage_resources; do mount -t tmpfs -o mode=0755 tmpfs /new/$d; done
-echo "gbos-stage0: switching root -> /system/bin/init selinux_setup" > /new/dev/kmsg
 exec switch_root /new /system/bin/init selinux_setup
+fail "switch_root failed"

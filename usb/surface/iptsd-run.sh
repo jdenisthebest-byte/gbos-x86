@@ -1,18 +1,18 @@
 #!/system/bin/sh
-# iptsd-run.sh N: touchpad gestures on the Surface Laptop 7 (Intel). Started by the gbos_iptsd service of hook.sh.
+# iptsd-run.sh N: touchpad gestures on the Surface Laptop 7 (Intel). Started by the fidebook_iptsd service of hook.sh.
 # The touchpad is an IPTS HID device (045E:0C9F, behind the quickspi bus). The kernel's hid-multitouch gets a plain pointer from it,
 # but no multitouch, palm rejection or physical click: iptsd (static build of a fork, surface/iptsd) reads the raw frames from the
 # hidraw node and creates a multitouch uinput device. Log: logs/boot-N/iptsd.txt.
 # Exits at once without surface/iptsd on the stick, and after WAIT seconds (default 120) when no such hidraw node ever appears (every
 # other laptop), so the service costs nothing there. Once the device was seen, iptsd is restarted when it dies.
-# GBOS_G, GBOS_SYS, GBOS_DEV, GBOS_WAIT, GBOS_SLEEP, GBOS_ONCE exist for tools/test_iptsd_run.sh.
+# FIDEBOOK_G, FIDEBOOK_SYS, FIDEBOOK_DEV, FIDEBOOK_WAIT, FIDEBOOK_SLEEP, FIDEBOOK_ONCE exist for tools/test_iptsd_run.sh.
 N=$1
-G=${GBOS_G:-/postinstall/gbos}
+G=${FIDEBOOK_G:-/postinstall/fidebook}
 S=$G/surface
-SYS=${GBOS_SYS:-/sys}
-DEVDIR=${GBOS_DEV:-/dev}
-WAIT=${GBOS_WAIT:-120}
-STEP=${GBOS_SLEEP:-3}
+SYS=${FIDEBOOK_SYS:-/sys}
+DEVDIR=${FIDEBOOK_DEV:-/dev}
+WAIT=${FIDEBOOK_WAIT:-120}
+STEP=${FIDEBOOK_SLEEP:-3}
 L=$G/logs/boot-$N
 LOG=$L/iptsd.txt
 [ -x $S/iptsd ] && [ -x $S/iptsd-check-device ] || exit 0
@@ -37,7 +37,7 @@ while true; do
   if [ -z "$dev" ]; then
     [ $waited = 0 ] && echo "$(date +%T) waiting for the IPTS touchpad hidraw" >> $LOG
     if [ $seen = 0 ] && [ $waited -ge $WAIT ]; then echo "$(date +%T) no IPTS touchpad on this machine, giving up" >> $LOG; exit 0; fi
-    [ -n "$GBOS_ONCE" ] && exit 1
+    [ -n "$FIDEBOOK_ONCE" ] && exit 1
     sleep $STEP; waited=$((waited + STEP)); continue
   fi
   seen=1
@@ -45,6 +45,6 @@ while true; do
   $S/iptsd $dev >> $LOG 2>&1
   rc=$?
   echo "$(date +%T) iptsd exited rc=$rc" >> $LOG
-  [ -n "$GBOS_ONCE" ] && exit 0
+  [ -n "$FIDEBOOK_ONCE" ] && exit 0
   sleep $STEP
 done
