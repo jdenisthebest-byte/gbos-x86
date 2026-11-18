@@ -323,6 +323,7 @@ def write_c_logo_header(logo_rgba, out_h):
 # ---------------------------------------------------------------------------
 
 TYPE_STRING = 0x03
+TYPE_FLOAT = 0x04
 TYPE_DIMENSION = 0x05
 TYPE_INT_DEC = 0x10
 TYPE_BOOL = 0x12
@@ -417,7 +418,7 @@ def build_rro_manifest_axml(package_name, target_package, label, priority=9999, 
         ("versionCode", 0x0101021b),
         ("versionName", 0x0101021c),
         ("targetSdkVersion", 0x01010270),
-        ("isStatic", 0x010104ae),
+        ("isStatic", 0x0101055a),
     ]
     strings = [name for name, _ in attr_defs] + [
         ANDROID_NS,
@@ -726,7 +727,7 @@ def png_bytes_of(im):
 
 
 def make_scaled_f_png(logo_rgba, dp_box, dp_glyph, scale):
-    """Render crisp Google-gradient 'F' PNG at exact pixel dimensions for a given DPI scale."""
+    """Render crisp Google-gradient 'F' PNG at exact pixel dimensions for an explicit numeric DPI scale."""
     box_px = max(16, int(round(dp_box * scale)))
     glyph_px = max(12, int(round(dp_glyph * scale)))
     g = logo_rgba.resize((glyph_px, glyph_px), Image.Resampling.LANCZOS)
@@ -737,45 +738,189 @@ def make_scaled_f_png(logo_rgba, dp_box, dp_glyph, scale):
     return png_bytes_of(canvas)
 
 
+def build_google_f_vector_axml(dp_box=24, dp_glyph=24):
+    """Build binary Android VectorDrawable XML (<vector>) for our 4-color Google-gradient 'F' emblem.
+    - Uses infinite-resolution <path> arcs in Google Red (#EA4335), Yellow (#FBBC05), Green (#34A853),
+      and Blue (#4285F4), centered in dp_box x dp_box.
+    - Sets android:tintMode='multiply' (14) so IconButtonView's white foreground tint (#FFFFFFFF)
+      multiplies by 1.0 and preserves all 4 Google colors cleanly, and NEVER triggers BitmapFactory's
+      density=0xFFFE 1x1-pixel scaling bug."""
+    ANDROID_NS = "http://schemas.android.com/apk/res/android"
+    # Attribute resource IDs MUST be sorted in ascending order inside AXML elements!
+    attr_defs = [
+        ("height", 0x01010155),
+        ("width", 0x01010159),
+        ("tintMode", 0x01010401),
+        ("viewportWidth", 0x01010402),
+        ("viewportHeight", 0x01010403),
+        ("fillColor", 0x01010404),
+        ("pathData", 0x01010405),
+    ]
+
+    sc = dp_glyph / 24.0
+    ox = (dp_box - dp_glyph) / 2.0
+    oy = (dp_box - dp_glyph) / 2.0
+
+    def tx(x):
+        return f"{ox + x * sc:.2f}".rstrip("0").rstrip(".")
+
+    def ty(y):
+        return f"{oy + y * sc:.2f}".rstrip("0").rstrip(".")
+
+    def tr(r):
+        return f"{r * sc:.2f}".rstrip("0").rstrip(".")
+
+    # 4 seamless overlapping rounded Google-Sans 'F' segments in 24x24 design space:
+    #   1. Lower vertical stem  (Google Green  #34A853)
+    #   2. Upper-mid stem       (Google Yellow #FBBC05)
+    #   3. Middle crossbar      (Google Blue   #4285F4)
+    #   4. Top bar & corner     (Google Red    #EA4335)
+    p_green = (
+        f"M{tx(5.6)},{ty(12.2)} H{tx(9.6)} V{ty(19.0)} "
+        f"A{tr(2.0)},{tr(2.0)} 0 0 1 {tx(5.6)},{ty(19.0)} Z"
+    )
+    p_yellow = f"M{tx(5.6)},{ty(6.2)} H{tx(9.6)} V{ty(12.7)} H{tx(5.6)} Z"
+    p_blue = (
+        f"M{tx(9.2)},{ty(10.2)} H{tx(14.7)} "
+        f"A{tr(1.9)},{tr(1.9)} 0 0 1 {tx(14.7)},{ty(14.0)} H{tx(9.2)} Z"
+    )
+    p_red = (
+        f"M{tx(5.6)},{ty(6.9)} V{ty(5.2)} "
+        f"A{tr(2.2)},{tr(2.2)} 0 0 1 {tx(7.8)},{ty(3.0)} H{tx(16.65)} "
+        f"A{tr(1.95)},{tr(1.95)} 0 0 1 {tx(16.65)},{ty(6.9)} Z"
+    )
+
+    segments = [
+        (0xFF34A853, p_green),
+        (0xFFFBBC05, p_yellow),
+        (0xFF4285F4, p_blue),
+        (0xFFEA4335, p_red),
+    ]
+
+    strings = [name for name, _ in attr_defs] + [
+        ANDROID_NS,
+        "android",
+        "vector",
+        "path",
+    ] + [pdata for _, pdata in segments]
+    idx = {s: i for i, s in enumerate(strings)}
+    spool = encode_utf16_string_pool(strings)
+    res_map = struct.pack("<HHI", 0x0180, 8, 8 + 4 * len(attr_defs)) + b"".join(
+        struct.pack("<I", rid) for _, rid in attr_defs
+    )
+
+    def ns_chunk(ctype, prefix, uri, line=1):
+        return struct.pack("<HHIIII", ctype, 16, 24, line, 0xFFFFFFFF, idx[prefix]) + struct.pack("<I", idx[uri])
+
+    def start_elem(name, attrs, line=1):
+        body = b""
+        for ans, aname, raw, dtype, dval in attrs:
+            ns_i = idx[ans] if ans is not None else -1
+            nm_i = idx[aname]
+            rw_i = idx[raw] if raw is not None else -1
+            body += struct.pack("<iiiHBBI", ns_i, nm_i, rw_i, 8, 0, dtype, dval & 0xFFFFFFFF)
+        total = 36 + len(body)
+        hdr = struct.pack(
+            "<HHIIIiiHHHHHH",
+            0x0102, 16, total, line, 0xFFFFFFFF,
+            -1, idx[name], 0x14, 0x14, len(attrs), 0, 0, 0,
+        )
+        return hdr + body
+
+    def end_elem(name, line=1):
+        return struct.pack("<HHIIIii", 0x0103, 16, 24, line, 0xFFFFFFFF, -1, idx[name])
+
+    _, dim_val = val_dp(float(dp_box))
+    vp_bits, = struct.unpack("<I", struct.pack("<f", float(dp_box)))
+
+    chunks = [
+        spool,
+        res_map,
+        ns_chunk(0x0100, "android", ANDROID_NS, 1),
+        start_elem(
+            "vector",
+            [
+                (ANDROID_NS, "height", None, TYPE_DIMENSION, dim_val),
+                (ANDROID_NS, "width", None, TYPE_DIMENSION, dim_val),
+                (ANDROID_NS, "tintMode", None, TYPE_INT_DEC, 14),  # PorterDuff.Mode.MULTIPLY
+                (ANDROID_NS, "viewportWidth", None, TYPE_FLOAT, vp_bits),
+                (ANDROID_NS, "viewportHeight", None, TYPE_FLOAT, vp_bits),
+            ],
+            2,
+        ),
+    ]
+    for ln_off, (col_argb, pdata) in enumerate(segments):
+        chunks.append(
+            start_elem(
+                "path",
+                [
+                    (ANDROID_NS, "fillColor", None, TYPE_COLOR_ARGB8, col_argb),
+                    (ANDROID_NS, "pathData", pdata, TYPE_STRING, idx[pdata]),
+                ],
+                3 + ln_off,
+            )
+        )
+        chunks.append(end_elem("path", 3 + ln_off))
+    chunks.append(end_elem("vector", 8))
+    chunks.append(ns_chunk(0x0101, "android", ANDROID_NS, 8))
+    payload = b"".join(chunks)
+    return struct.pack("<HHI", 0x0003, 8, 8 + len(payload)) + payload
+
+
 def build_multi_dpi_icon_rro(out_apk, pkg_name, target_pkg, label, icon_dp_specs, include_sw600,
-                             logo_rgba, key_pem, cert_der, cert_pem):
-    """Build static branding RRO APK covering default, sw600dp, mdpi..xxhdpi, AND anydpi-v24
-    so AssetManager2 ALWAYS picks our Google-gradient 'F' over any vector or bitmap at any DPI."""
+                             logo_rgba, key_pem, cert_der, cert_pem, extra_colors=None):
+    """Build static branding RRO APK using true <vector> XML drawables for default/anydpi-v24/sw600dp
+    and explicit numeric-DPI PNGs for mdpi..xxhdpi (NEVER putting .png in density=0xFFFE)."""
     manifest_axml = build_rro_manifest_axml(pkg_name, target_pkg, label, priority=9999, is_static=True)
     zip_files = [("AndroidManifest.xml", manifest_axml, zipfile.ZIP_DEFLATED)]
     seen_paths = set()
 
-    # (dir_tag, ResTable_config, dpi_scale)
+    # kind="xml" emits infinite-DPI <vector> AXML; numeric kind emits crisp raster PNG at explicit DPI.
     buckets = [
-        ("drawable",               make_res_config(density=0),                        2.0),
-        ("drawable-mdpi-v4",       make_res_config(density=160, sdk=4),               1.0),
-        ("drawable-hdpi-v4",       make_res_config(density=240, sdk=4),               1.5),
-        ("drawable-xhdpi-v4",      make_res_config(density=320, sdk=4),               2.0),
-        ("drawable-xxhdpi-v4",     make_res_config(density=480, sdk=4),               3.0),
-        ("drawable-anydpi-v24",    make_res_config(density=0xFFFE, sdk=24),           3.0),
+        ("drawable",            make_res_config(density=0),              "xml"),
+        ("drawable-mdpi-v4",    make_res_config(density=160, sdk=4),     1.0),
+        ("drawable-hdpi-v4",    make_res_config(density=240, sdk=4),     1.5),
+        ("drawable-xhdpi-v4",   make_res_config(density=320, sdk=4),     2.0),
+        ("drawable-xxhdpi-v4",  make_res_config(density=480, sdk=4),     3.0),
+        ("drawable-anydpi-v24", make_res_config(density=0xFFFE, sdk=24), "xml"),
     ]
     if include_sw600:
-        buckets.append(("drawable-sw600dp-v13",        make_res_config(density=0, sdk=13, sw_dp=600),      2.0))
-        buckets.append(("drawable-sw600dp-anydpi-v24", make_res_config(density=0xFFFE, sdk=24, sw_dp=600), 3.0))
+        buckets.append(("drawable-sw600dp-v13",        make_res_config(density=0, sdk=13, sw_dp=600),      "xml"))
+        buckets.append(("drawable-sw600dp-anydpi-v24", make_res_config(density=0xFFFE, sdk=24, sw_dp=600), "xml"))
 
     key_names = [name for name, _, _ in icon_dp_specs]
     cfgs = []
     png_cache = {}
-    for dir_tag, cfg_bytes, scale in buckets:
+    vec_cache = {}
+    for dir_tag, cfg_bytes, kind in buckets:
         kv = {}
         for name, dp_box, dp_glyph in icon_dp_specs:
-            ck = (dp_box, dp_glyph, scale)
-            if ck not in png_cache:
-                png_cache[ck] = make_scaled_f_png(logo_rgba, dp_box, dp_glyph, scale)
-            rel = f"res/{dir_tag}/{name}.png"
-            kv[name] = val_file(rel)
-            if rel not in seen_paths:
-                seen_paths.add(rel)
-                zip_files.append((rel, png_cache[ck], zipfile.ZIP_STORED))
+            if kind == "xml":
+                vk = (dp_box, dp_glyph)
+                if vk not in vec_cache:
+                    vec_cache[vk] = build_google_f_vector_axml(dp_box, dp_glyph)
+                rel = f"res/{dir_tag}/{name}.xml"
+                kv[name] = val_file(rel)
+                if rel not in seen_paths:
+                    seen_paths.add(rel)
+                    zip_files.append((rel, vec_cache[vk], zipfile.ZIP_DEFLATED))
+            else:
+                ck = (dp_box, dp_glyph, kind)
+                if ck not in png_cache:
+                    png_cache[ck] = make_scaled_f_png(logo_rgba, dp_box, dp_glyph, kind)
+                rel = f"res/{dir_tag}/{name}.png"
+                kv[name] = val_file(rel)
+                if rel not in seen_paths:
+                    seen_paths.add(rel)
+                    zip_files.append((rel, png_cache[ck], zipfile.ZIP_STORED))
         cfgs.append((cfg_bytes, kv))
 
     flags = CONFIG_DENSITY | CONFIG_VERSION | (CONFIG_SMALLEST_SCREEN_SIZE if include_sw600 else 0)
-    arsc = build_general_arsc(pkg_name, [("drawable", key_names, flags, cfgs)])
+    type_defs = [("drawable", key_names, flags, cfgs)]
+    if extra_colors:
+        ckeys = list(extra_colors.keys())
+        type_defs.append(("color", ckeys, 0, [(make_res_config(), {k: val_color(v) for k, v in extra_colors.items()})]))
+    arsc = build_general_arsc(pkg_name, type_defs)
     zip_files.insert(0, ("resources.arsc", arsc, zipfile.ZIP_STORED))
     sign_apk_v1_and_v2(zip_files, out_apk, key_pem, cert_der, cert_pem)
 
@@ -849,7 +994,7 @@ def main():
         )
         c_der_bytes = cert_der.read_bytes()
 
-        # 5a. Static Taskbar & Launcher "F" Emblem Overlay (multi-DPI + anydpi-v24)
+        # 5a. Static Taskbar & Launcher "F" Emblem Overlay (<vector> anydpi-v24 + multi-DPI + white multiply tint)
         build_multi_dpi_icon_rro(
             OVERLAY_DIR / "FideBookLauncherOverlay.apk",
             "org.fidebookos.launcher.overlay",
@@ -867,9 +1012,10 @@ def main():
             key_pem,
             c_der_bytes,
             cert_pem,
+            extra_colors={"taskbar_all_apps_button_icon_tint": 0xFFFFFFFF},
         )
 
-        # 5b. Static Settings About/Google "F" Emblem Overlay (multi-DPI + anydpi-v24 + sw600dp)
+        # 5b. Static Settings About/Google "F" Emblem Overlay (<vector> anydpi-v24 + sw600dp + multi-DPI)
         build_multi_dpi_icon_rro(
             OVERLAY_DIR / "FideBookSettingsOverlay.apk",
             "org.fidebookos.settings.overlay",
@@ -895,7 +1041,7 @@ def main():
             cert_pem,
         )
 
-        # 5c. Mutable Liquid Glass Framework Overlay (Control Center & Shade panel alpha carrier)
+        # 5c. Mutable Liquid Glass Framework Overlay (Control Center panel + inner Quick Settings tiles & cards)
         build_value_rro(
             OVERLAY_DIR / "FideBookGlassFrameworkOverlay.apk",
             "org.fidebookos.glass.framework",
@@ -910,22 +1056,46 @@ def main():
                 ),
                 (
                     "color",
-                    ["shade_panel_bg_color", "shade_panel_fg_color", "shade_panel_scrim_color"],
+                    [
+                        "shade_panel_bg_color",
+                        "shade_panel_fg_color",
+                        "shade_panel_scrim_color",
+                        "shade_panel_fallback",
+                        "system_surface_effect_0_light",
+                        "system_surface_effect_0_dark",
+                        "system_surface_effect_0_fallback_light",
+                        "system_surface_effect_0_fallback_dark",
+                        "system_surface_effect_1_light",
+                        "system_surface_effect_1_dark",
+                        "system_under_surface_light",
+                        "system_under_surface_dark",
+                    ],
                     CONFIG_UI_MODE | CONFIG_VERSION,
                     [
                         (
                             cfg_default,
                             {
-                                "shade_panel_bg_color": val_color(0x34EEF4FF),
-                                "shade_panel_fg_color": val_color(0x40FFFFFF),
-                                "shade_panel_scrim_color": val_color(0x12040810),
+                                "shade_panel_bg_color": val_color(0x22EEF5FF),
+                                "shade_panel_fg_color": val_color(0x28FFFFFF),
+                                "shade_panel_scrim_color": val_color(0x08040810),
+                                "shade_panel_fallback": val_color(0x22EEF5FF),
+                                "system_surface_effect_0_light": val_color(0x36D4E4FF),
+                                "system_surface_effect_0_dark": val_color(0x3438568A),
+                                "system_surface_effect_0_fallback_light": val_color(0x36D4E4FF),
+                                "system_surface_effect_0_fallback_dark": val_color(0x3438568A),
+                                "system_surface_effect_1_light": val_color(0x26F4F8FF),
+                                "system_surface_effect_1_dark": val_color(0x241A2438),
+                                "system_under_surface_light": val_color(0x1EE4EEFF),
+                                "system_under_surface_dark": val_color(0x1E0A101C),
                             },
                         ),
                         (
                             cfg_night,
                             {
-                                "shade_panel_bg_color": val_color(0x36121826),
-                                "shade_panel_fg_color": val_color(0x2EFFFFFF),
+                                "shade_panel_bg_color": val_color(0x26101828),
+                                "shade_panel_fg_color": val_color(0x22DCE8FF),
+                                "shade_panel_scrim_color": val_color(0x0A040810),
+                                "shade_panel_fallback": val_color(0x26101828),
                             },
                         ),
                     ],
@@ -937,7 +1107,7 @@ def main():
             cert_pem,
         )
 
-        # 5d. Mutable Liquid Glass Launcher Overlay (Taskbar + App Menu alpha carrier & crystal rim)
+        # 5d. Mutable Liquid Glass Launcher Overlay (Taskbar signature RGB carrier + App Menu glass carrier)
         build_value_rro(
             OVERLAY_DIR / "FideBookGlassLauncherOverlay.apk",
             "org.fidebookos.glass.launcher",
@@ -965,23 +1135,23 @@ def main():
                         (
                             cfg_default,
                             {
-                                "taskbar_background": val_color(0x34ECF3FF),
-                                "taskbar_background_dark": val_color(0x36121826),
-                                "taskbar_stroke": val_color(0x8CFFFFFF),
-                                "blur_shade_panel_bg": val_color(0x34ECF3FF),
-                                "blur_shade_panel_fallback": val_color(0x34ECF3FF),
-                                "blur_shade_panel_fg": val_color(0x3EFFFFFF),
+                                "taskbar_background": val_color(0x34EBF3FF),
+                                "taskbar_background_dark": val_color(0x36111927),
+                                "taskbar_stroke": val_color(0x96FFFFFF),
+                                "blur_shade_panel_bg": val_color(0x22EBF3FF),
+                                "blur_shade_panel_fallback": val_color(0x22EBF3FF),
+                                "blur_shade_panel_fg": val_color(0x28FFFFFF),
                             },
                         ),
                         (
                             cfg_night,
                             {
-                                "taskbar_background": val_color(0x36121826),
-                                "taskbar_background_dark": val_color(0x36121826),
-                                "taskbar_stroke": val_color(0x62DCE8FF),
-                                "blur_shade_panel_bg": val_color(0x36121826),
-                                "blur_shade_panel_fallback": val_color(0x36121826),
-                                "blur_shade_panel_fg": val_color(0x2CFFFFFF),
+                                "taskbar_background": val_color(0x36111927),
+                                "taskbar_background_dark": val_color(0x36111927),
+                                "taskbar_stroke": val_color(0x78DCE8FF),
+                                "blur_shade_panel_bg": val_color(0x26111927),
+                                "blur_shade_panel_fallback": val_color(0x26111927),
+                                "blur_shade_panel_fg": val_color(0x22DCE8FF),
                             },
                         ),
                     ],
@@ -1007,7 +1177,7 @@ def main():
             cert_pem,
         )
 
-        # 5e. Mutable Liquid Glass SystemUI Overlay (Control Center & Notification Shade)
+        # 5e. Mutable Liquid Glass SystemUI Overlay (Optical 2dp micro-polish instead of heavy 32dp blur)
         build_value_rro(
             OVERLAY_DIR / "FideBookGlassSystemUIOverlay.apk",
             "org.fidebookos.glass.systemui",
@@ -1029,15 +1199,44 @@ def main():
                     ],
                 ),
                 (
+                    "color",
+                    ["shade_panel_fallback", "notification_scrim_base", "notification_scrim_fallback"],
+                    CONFIG_UI_MODE | CONFIG_VERSION,
+                    [
+                        (
+                            cfg_default,
+                            {
+                                "shade_panel_fallback": val_color(0x22EEF5FF),
+                                "notification_scrim_base": val_color(0x22EEF5FF),
+                                "notification_scrim_fallback": val_color(0x22EEF5FF),
+                            },
+                        ),
+                        (
+                            cfg_night,
+                            {
+                                "shade_panel_fallback": val_color(0x26101828),
+                                "notification_scrim_base": val_color(0x26101828),
+                                "notification_scrim_fallback": val_color(0x26101828),
+                            },
+                        ),
+                    ],
+                ),
+                (
                     "dimen",
-                    ["max_window_blur_radius", "max_shade_window_blur_radius", "notification_scrim_corner_radius"],
+                    [
+                        "min_window_blur_radius",
+                        "max_window_blur_radius",
+                        "max_shade_window_blur_radius",
+                        "notification_scrim_corner_radius",
+                    ],
                     0,
                     [
                         (
                             cfg_default,
                             {
-                                "max_window_blur_radius": val_dp(28.0),
-                                "max_shade_window_blur_radius": val_dp(32.0),
+                                "min_window_blur_radius": val_dp(0.0),
+                                "max_window_blur_radius": val_dp(2.0),
+                                "max_shade_window_blur_radius": val_dp(3.0),
                                 "notification_scrim_corner_radius": val_dp(26.0),
                             },
                         )

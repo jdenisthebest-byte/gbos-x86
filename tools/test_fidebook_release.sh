@@ -152,6 +152,27 @@ for ov in (
 ):
     check_apk_v2(root / "usb/branding/overlays" / ov)
 
+# Guard against density=0xFFFE PNG 1x1 box bug: anydpi-v24 MUST contain binary AXML <vector> XMLs, never PNGs!
+for icon_ov in ("FideBookLauncherOverlay.apk", "FideBookSettingsOverlay.apk"):
+    with zipfile.ZipFile(root / "usb/branding/overlays" / icon_ov, "r") as z:
+        nl = z.namelist()
+        assert not any("anydpi" in n and n.endswith(".png") for n in nl), f"{icon_ov} has PNG in anydpi!"
+        vec_xmls = [n for n in nl if "anydpi" in n and n.endswith(".xml")]
+        assert len(vec_xmls) >= 5, f"{icon_ov} missing anydpi <vector> XMLs!"
+        for vx in vec_xmls:
+            vb = z.read(vx)
+            vt, vhl, vsz = struct.unpack_from("<HHI", vb, 0)
+            assert vt == 0x0003 and vhl == 8 and vsz == len(vb), f"{icon_ov}:{vx} invalid AXML"
+
+# Guard against 25M+ BoringSSL VAES/VPCLMULQDQ & libz GFNI #UD trap regressions on AMD Ryzen / Intel Whiskey Lake
+for c_so in ("system.libcrypto.so", "vendor.libcrypto.so", "conscrypt.libcrypto.so"):
+    cb = (root / "usb/patched" / c_so).read_bytes()
+    assert bytes.fromhex("81e3bda0ffff") in cb, f"{c_so} missing VAES/VPCLMULQDQ CPUID mask!"
+    assert bytes.fromhex("81e3bda7ffff") not in cb, f"{c_so} still has unpatched VAES/VPCLMULQDQ mask!"
+for z_so in ("system.libz.so", "vendor.libz.so"):
+    zb = (root / "usb/patched" / z_so).read_bytes()
+    assert bytes.fromhex("c4e3f1cec800") not in zb, f"{z_so} still contains vgf2p8affineqb!"
+
 for app_name, so_rel in (
     ("FideBookSetup.apk", "lib/x86_64/libfidebook_setup.so"),
     ("FideBookVisualSettings.apk", "lib/x86_64/libfidebook_visual.so"),

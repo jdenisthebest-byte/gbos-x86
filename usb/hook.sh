@@ -568,7 +568,10 @@ if mount --bind /fidebook /new/postinstall; then
     RENDERENGINE_RC="    setprop debug.renderengine.backend skiavkthreaded
     setprop debug.renderengine.vulkan true
     setprop debug.renderengine.graphite false
-    setprop debug.renderengine.graphite_desktop_optin false"
+    setprop debug.renderengine.graphite_desktop_optin false
+    setprop debug.hwui.use_hint_manager false
+    setprop debug.sf.auto_latch_unsignaled true
+    setprop ro.surface_flinger.max_frame_buffer_acquired_buffers 3"
   elif [ "$GPU_SW" = 1 ]; then
     RENDERENGINE_RC="    setprop debug.renderengine.backend skiaglthreaded
     setprop debug.renderengine.vulkan false
@@ -820,7 +823,7 @@ service fidebook_iptsd /system/bin/sh /postinstall/fidebook/surface/iptsd-run.sh
 
 service fidebook_camera /system/bin/sh /postinstall/fidebook/surface/surface-camera.sh
     user root
-    group root video
+    group root camera graphics
     seclabel u:r:shell:s0
     oneshot
     disabled

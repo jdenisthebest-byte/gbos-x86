@@ -36,6 +36,23 @@ if [ -w /sys/module/snd_hda_intel/parameters/power_save ]; then
     echo 0 > /sys/module/snd_hda_intel/parameters/power_save 2>/dev/null
 fi
 
+# AMD Radeon (amdgpu) & Intel iGPU low-latency DPM / SMU 3D clock ramp tuning
+for gcard in /sys/class/drm/card[0-9]/device; do
+    [ -d "$gcard" ] || continue
+    echo on > "$gcard/power/control" 2>/dev/null
+    if [ -w "$gcard/power_dpm_force_performance_level" ]; then
+        echo auto > "$gcard/power_dpm_force_performance_level" 2>/dev/null
+    fi
+    if [ -w "$gcard/pp_power_profile_mode" ]; then
+        echo 1 > "$gcard/pp_power_profile_mode" 2>/dev/null
+    fi
+done
+
+# AMD Zen CCX / x86 scheduler & printk latency tuning
+sysctl -w kernel.timer_migration=0 2>/dev/null
+sysctl -w kernel.sched_autogroup_enabled=1 2>/dev/null
+sysctl -w kernel.printk="3 3 1 3" 2>/dev/null
+
 # Disable USB autosuspend on input/Bluetooth peripherals so there is zero wake latency
 for d in /sys/bus/usb/devices/*/power/control; do
     echo on > "$d" 2>/dev/null
@@ -74,6 +91,14 @@ chmod 0777 /data/local /data/local/tmp/fidebook_oobe 2>/dev/null
 chmod 01777 /data/local/tmp 2>/dev/null
 
 # Ensure FideBookOS Dock ("F" icon) and Settings branding RRO overlays are active for all users
+if [ "$(getprop persist.fidebook.rro_rev)" != "125_r2" ]; then
+    for ov in org.fidebookos.launcher.overlay org.fidebookos.settings.overlay \
+              org.fidebookos.glass.framework org.fidebookos.glass.launcher org.fidebookos.glass.systemui; do
+        cmd overlay disable --user 0 "$ov" 2>/dev/null
+        cmd overlay disable --user 10 "$ov" 2>/dev/null
+    done
+    setprop persist.fidebook.rro_rev 125_r2 2>/dev/null
+fi
 for ov in org.fidebookos.launcher.overlay org.fidebookos.settings.overlay; do
     cmd overlay enable --user 0 "$ov" 2>/dev/null
     cmd overlay enable --user 10 "$ov" 2>/dev/null

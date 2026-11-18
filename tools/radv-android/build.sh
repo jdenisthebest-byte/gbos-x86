@@ -219,11 +219,32 @@ vec4 load_ov(int k, ivec2 c) {
     return imageLoad(u_ov2, c);
 }
 
+bool is_taskbar_carrier(vec4 v) {
+    if (v.a < 0.94) return false;
+    /* Matches FideBookGlassLauncherOverlay taskbar_background (#111927 dark / #EBF3FF light) in RGBA or BGRA */
+    vec3 dark_rgba  = vec3(17.0 / 255.0, 25.0 / 255.0, 39.0 / 255.0);
+    vec3 dark_bgra  = vec3(39.0 / 255.0, 25.0 / 255.0, 17.0 / 255.0);
+    vec3 light_rgba = vec3(235.0 / 255.0, 243.0 / 255.0, 1.0);
+    vec3 light_bgra = vec3(1.0, 243.0 / 255.0, 235.0 / 255.0);
+    vec3 d0 = abs(v.rgb - dark_rgba);
+    vec3 d1 = abs(v.rgb - dark_bgra);
+    vec3 l0 = abs(v.rgb - light_rgba);
+    vec3 l1 = abs(v.rgb - light_bgra);
+    float err = min(min(max(d0.r, max(d0.g, d0.b)), max(d1.r, max(d1.g, d1.b))),
+                    min(max(l0.r, max(l0.g, l0.b)), max(l1.r, max(l1.g, l1.b))));
+    return err <= 0.036;
+}
+
+bool is_translucent_carrier(vec4 v) {
+    /* Matches Control Center panel, inner QS tiles, Notification Shade & App Menu (0.085..0.50) */
+    return v.a >= 0.085 && v.a <= 0.50;
+}
+
 void main() {
     uint tid = gl_LocalInvocationID.x;
     int gw = min((pc.dims.x + 3) / 4, 1024);
     int gh = (pc.dims.y + 3) / 4;
-    int dock_split_y = max(pc.dims.y - 136, pc.dims.y * 3 / 4);
+    int dock_split_y = max(pc.dims.y - 148, pc.dims.y * 4 / 5);
 
     if (tid == 0u) {
         s_num_rects = 0u;
@@ -245,21 +266,26 @@ void main() {
         }
         barrier();
 
+        /* Check if top-center of this overlay is transparent (identifies standalone Taskbar overlay) */
+        vec4 top_probe = load_ov(k, ivec2(pc.dims.x / 2, max(32, pc.dims.y / 3)));
+        bool allow_opaque_dock = (top_probe.a < 0.55);
+
         uint total_cells = uint(gw * gh);
         for (uint idx = tid; idx < total_cells; idx += 256u) {
             int gx = int(idx % uint(gw));
             int gy = int(idx / uint(gw));
             ivec2 px = ivec2(min(gx * 4 + 1, pc.dims.x - 1), min(gy * 4 + 1, pc.dims.y - 1));
             vec4 v = load_ov(k, px);
-            /* Liquid Glass carrier alpha window: 0.115..0.465 (ignores 0.07 scrims & 1.0 opaque icons) */
-            if (v.a >= 0.115 && v.a <= 0.465) {
+            bool trans_hit = is_translucent_carrier(v);
+            bool dock_carrier_hit = allow_opaque_dock && (px.y >= dock_split_y) && is_taskbar_carrier(v);
+            if (trans_hit || dock_carrier_hit) {
                 if (px.y >= dock_split_y) {
                     atomicMin(s_dock_x0, uint(gx * 4));
                     atomicMax(s_dock_x1, uint(min(gx * 4 + 4, pc.dims.x)));
                     atomicMin(s_dock_y0, uint(gy * 4));
                     atomicMax(s_dock_y1, uint(min(gy * 4 + 4, pc.dims.y)));
                     atomicAdd(s_dock_hits, 1u);
-                } else if (px.y >= 24) {
+                } else if (trans_hit && px.y >= 24) {
                     atomicAdd(s_col_hits[gx], 1u);
                     atomicMin(s_col_y0[gx], uint(gy * 4));
                     atomicMax(s_col_y1[gx], uint(min(gy * 4 + 4, dock_split_y)));
@@ -269,15 +295,15 @@ void main() {
         barrier();
 
         if (tid == 0u) {
-            /* 1. Taskbar / Dock capsule or bar */
-            if (s_dock_hits >= 14u && s_dock_x1 > s_dock_x0 + 110u && s_dock_y1 > s_dock_y0 + 26u && s_num_rects < 8u) {
+            /* 1. Taskbar / Dock capsule or persistent bar */
+            if (s_dock_hits >= 12u && s_dock_x1 > s_dock_x0 + 100u && s_dock_y1 > s_dock_y0 + 24u && s_num_rects < 8u) {
                 int x0 = int(s_dock_x0);
                 int y0 = int(s_dock_y0);
                 int x1 = int(s_dock_x1);
                 int y1 = int(s_dock_y1);
                 float h_box = float(y1 - y0);
-                float rad = (x1 - x0 >= pc.dims.x - 16) ? 18.0 : min(24.0, h_box * 0.48);
-                float bev = min(24.0, h_box * 0.45);
+                float rad = (x1 - x0 >= pc.dims.x - 16) ? 20.0 : min(26.0, h_box * 0.48);
+                float bev = max(22.0, min(34.0, h_box * 0.52));
                 uint slot = s_num_rects++;
                 b_boxes.rects[slot] = ivec4(x0, y0, x1, y1);
                 b_boxes.params[slot] = vec4(rad, bev, 1.0, float(k));
@@ -286,7 +312,7 @@ void main() {
             /* 2. Upper panels: Control Center (Quick Settings), Notification Shade, and App Menu */
             int c = 0;
             while (c < gw && s_num_rects < 8u) {
-                if (s_col_hits[c] < 5u) {
+                if (s_col_hits[c] < 4u) {
                     c++;
                     continue;
                 }
@@ -297,18 +323,18 @@ void main() {
                 uint sum_hits = s_col_hits[c];
                 c++;
                 while (c < gw) {
-                    if (s_col_hits[c] >= 5u) {
+                    if (s_col_hits[c] >= 4u) {
                         c_end = c;
                         min_y = min(min_y, s_col_y0[c]);
                         max_y = max(max_y, s_col_y1[c]);
                         sum_hits += s_col_hits[c];
                         c++;
                     } else {
-                        /* Bridge small internal gaps <= 4 grid cols (16px) inside tile grids */
+                        /* Bridge internal gaps <= 6 grid cols (24px) inside QS tile grids */
                         int look = 1;
                         bool bridge = false;
-                        while (look <= 4 && (c + look) < gw) {
-                            if (s_col_hits[c + look] >= 5u) {
+                        while (look <= 6 && (c + look) < gw) {
+                            if (s_col_hits[c + look] >= 4u) {
                                 bridge = true;
                                 break;
                             }
@@ -325,10 +351,10 @@ void main() {
                 int x1 = min((c_end + 1) * 4, pc.dims.x);
                 int y0 = int(min_y);
                 int y1 = int(max_y);
-                if ((x1 - x0) >= 180 && (y1 - y0) >= 110 && sum_hits >= 60u) {
+                if ((x1 - x0) >= 160 && (y1 - y0) >= 100 && sum_hits >= 45u) {
                     uint slot = s_num_rects++;
                     b_boxes.rects[slot] = ivec4(x0, y0, x1, y1);
-                    b_boxes.params[slot] = vec4(26.0, 30.0, 2.0, float(k));
+                    b_boxes.params[slot] = vec4(26.0, 48.0, 2.0, float(k));
                 }
             }
         }
@@ -341,8 +367,8 @@ void main() {
 }
 GLSL3
 
-  # 4. Liquid Glass Optical Refraction & Dispersion Shader (glass_apply.comp)
-  # Physics adapted from Kyant0/AndroidLiquidGlass (Backdrop) & styropyr0/Prismal (SDF meniscus + Snell IOR=1.52 + dispersion)
+  # 4. Liquid Glass Optical Refraction, Convex Dome, Inner Tile Bevels & Dispersion Shader (glass_apply.comp)
+  # Physics adapted from Kyant0/AndroidLiquidGlass (Backdrop) & styropyr0/Prismal (SDF meniscus + Snell IOR=1.54 + dispersion)
   cat > /tmp/fb_spv/glass_apply.comp << "GLSL4"
 #version 450
 layout(local_size_x = 16, local_size_y = 16) in;
@@ -356,6 +382,7 @@ layout(set = 0, binding = 4) readonly buffer BoxBuf {
     vec4  params[8];
 } b_boxes;
 layout(set = 0, binding = 5, rgba8) writeonly uniform image2D u_out;
+layout(set = 0, binding = 6, rgba8) readonly uniform image2D u_bg;
 layout(push_constant) uniform PC {
     ivec2 dims;
     int ov_count;
@@ -365,6 +392,21 @@ layout(push_constant) uniform PC {
 float sdRoundedBox(vec2 p, vec2 b, float r) {
     vec2 q = abs(p) - (b - vec2(r));
     return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+bool is_taskbar_carrier(vec4 v) {
+    if (v.a < 0.94) return false;
+    vec3 dark_rgba  = vec3(17.0 / 255.0, 25.0 / 255.0, 39.0 / 255.0);
+    vec3 dark_bgra  = vec3(39.0 / 255.0, 25.0 / 255.0, 17.0 / 255.0);
+    vec3 light_rgba = vec3(235.0 / 255.0, 243.0 / 255.0, 1.0);
+    vec3 light_bgra = vec3(1.0, 243.0 / 255.0, 235.0 / 255.0);
+    vec3 d0 = abs(v.rgb - dark_rgba);
+    vec3 d1 = abs(v.rgb - dark_bgra);
+    vec3 l0 = abs(v.rgb - light_rgba);
+    vec3 l1 = abs(v.rgb - light_bgra);
+    float err = min(min(max(d0.r, max(d0.g, d0.b)), max(d1.r, max(d1.g, d1.b))),
+                    min(max(l0.r, max(l0.g, l0.b)), max(l1.r, max(l1.g, l1.b))));
+    return err <= 0.036;
 }
 
 vec4 eval_overlay_stack(ivec2 c) {
@@ -388,16 +430,20 @@ vec4 eval_overlay_stack(ivec2 c) {
     return vec4(rgb, a);
 }
 
-/* Recover unblended live Wallpaper + App Window pixel behind translucent overlays */
+/* Recover unblended live Wallpaper + App Window pixel behind translucent or opaque-carrier glass */
 vec3 sample_clean_backdrop(ivec2 raw_c) {
     ivec2 c = clamp(raw_c, ivec2(0), pc.dims - ivec2(1));
     vec4 ov = eval_overlay_stack(c);
     float trans = 1.0 - ov.a;
-    if (trans >= 0.44) {
+    if (trans >= 0.42) {
         vec3 comp_rgb = imageLoad(u_comp, c).rgb;
         return clamp((comp_rgb - ov.rgb) / trans, vec3(0.0), vec3(1.0));
     }
-    /* Sample landed beneath an opaque icon/glyph: probe nearby unoccluded backdrop pixels */
+    /* Directly beneath an alpha=1.0 Taskbar pill: read the unoccluded live Wallpaper/Window texture u_bg */
+    if (is_taskbar_carrier(ov)) {
+        return imageLoad(u_bg, c).rgb;
+    }
+    /* Sample landed beneath a small opaque icon/glyph: probe nearby unoccluded backdrop pixels */
     const ivec2 PROBES[8] = ivec2[8](
         ivec2(8, 0), ivec2(-8, 0), ivec2(0, 8), ivec2(0, -8),
         ivec2(16, 0), ivec2(-16, 0), ivec2(0, 16), ivec2(0, -16)
@@ -408,24 +454,43 @@ vec3 sample_clean_backdrop(ivec2 raw_c) {
         ivec2 sc = clamp(c + PROBES[i], ivec2(0), pc.dims - ivec2(1));
         vec4 sov = eval_overlay_stack(sc);
         float st = 1.0 - sov.a;
-        if (st >= 0.44) {
+        if (st >= 0.42) {
             vec3 sc_rgb = clamp((imageLoad(u_comp, sc).rgb - sov.rgb) / st, vec3(0.0), vec3(1.0));
             acc += sc_rgb;
+            wsum += 1.0;
+        } else if (is_taskbar_carrier(sov)) {
+            acc += imageLoad(u_bg, sc).rgb;
             wsum += 1.0;
         }
     }
     if (wsum > 0.0) return acc / wsum;
-    return imageLoad(u_comp, c).rgb;
+    return imageLoad(u_bg, c).rgb;
 }
 
-vec3 sample_frosted_backdrop(vec2 pos) {
-    ivec2 c = ivec2(round(pos));
-    vec3 s0 = sample_clean_backdrop(c) * 0.40;
-    vec3 s1 = sample_clean_backdrop(c + ivec2(2, 0)) * 0.15;
-    vec3 s2 = sample_clean_backdrop(c + ivec2(-2, 0)) * 0.15;
-    vec3 s3 = sample_clean_backdrop(c + ivec2(0, 2)) * 0.15;
-    vec3 s4 = sample_clean_backdrop(c + ivec2(0, -2)) * 0.15;
-    return s0 + s1 + s2 + s3 + s4;
+/* Crisp 1px optical micro-polish (NOT blur mush!) so refracted background edges stay visibly sharp */
+vec3 sample_optical_backdrop(vec2 pos) {
+    vec2 fl = floor(pos);
+    vec2 fr = pos - fl;
+    ivec2 c00 = ivec2(fl);
+    vec3 s00 = sample_clean_backdrop(c00);
+    vec3 s10 = sample_clean_backdrop(c00 + ivec2(1, 0));
+    vec3 s01 = sample_clean_backdrop(c00 + ivec2(0, 1));
+    vec3 s11 = sample_clean_backdrop(c00 + ivec2(1, 1));
+    vec3 bili = mix(mix(s00, s10, fr.x), mix(s01, s11, fr.x), fr.y);
+    vec3 cross_avg = 0.25 * (
+        sample_clean_backdrop(c00 + ivec2(2, 0)) +
+        sample_clean_backdrop(c00 + ivec2(-1, 0)) +
+        sample_clean_backdrop(c00 + ivec2(0, 2)) +
+        sample_clean_backdrop(c00 + ivec2(0, -1))
+    );
+    return mix(bili, cross_avg, 0.28);
+}
+
+float glass_alpha_field(ivec2 c) {
+    ivec2 cc = clamp(c, ivec2(0), pc.dims - ivec2(1));
+    float a = eval_overlay_stack(cc).a;
+    /* Clamp out sharp foreground glyphs/icons (a > 0.56) so only translucent QS tile capsules create inner bevels */
+    return (a <= 0.56) ? a : 0.22;
 }
 
 void main() {
@@ -444,8 +509,9 @@ void main() {
     float hit_dist = 1.0;
     vec2 hit_center = vec2(0.0);
     vec2 hit_half = vec2(1.0);
-    float hit_rad = 20.0;
-    float hit_bevel = 24.0;
+    float hit_rad = 22.0;
+    float hit_bevel = 32.0;
+    float hit_kind = 1.0;
 
     for (uint i = 0u; i < n_rects; i++) {
         ivec4 r = b_boxes.rects[i];
@@ -461,7 +527,8 @@ void main() {
             hit_center = c;
             hit_half = hs;
             hit_rad = rad;
-            hit_bevel = max(b_boxes.params[i].y, 8.0);
+            hit_bevel = max(b_boxes.params[i].y, 14.0);
+            hit_kind = b_boxes.params[i].z;
         }
     }
 
@@ -470,7 +537,7 @@ void main() {
         return;
     }
 
-    /* Analytical SDF gradient + Prismal circular-arc meniscus dome normal */
+    /* 1. Outer rounded-box SDF meniscus normal (Kyant0/AndroidLiquidGlass + Prismal dome) */
     vec2 rel = pf - hit_center;
     float dx = sdRoundedBox(rel + vec2(1.0, 0.0), hit_half, hit_rad) -
                sdRoundedBox(rel - vec2(1.0, 0.0), hit_half, hit_rad);
@@ -479,39 +546,68 @@ void main() {
     vec2 grad = (dx * dx + dy * dy > 1e-5) ? normalize(vec2(dx, dy)) : vec2(0.0, -1.0);
 
     float t = clamp(-hit_dist / hit_bevel, 0.0, 1.0);
-    float rim_curve = (1.0 - t) * (1.0 - t);
-    float sin_theta = clamp(rim_curve * 0.90, 0.0, 0.90);
-    float cos_theta = sqrt(max(1.0 - sin_theta * sin_theta, 0.12));
+    float rim_curve = pow(1.0 - t, 1.65);
+    float sin_theta = clamp(rim_curve * 0.93, 0.0, 0.93);
 
-    /* Gentle convex macro-dome across panel interior so background gently bends across whole glass surface */
-    vec2 macro_tilt = (rel / max(hit_half, vec2(1.0))) * 0.12;
-    vec3 normal = normalize(vec3(grad * sin_theta + macro_tilt, cos_theta));
+    /* 2. Continuous interior convex magnifying lens + subtle poured-glass liquid wave */
+    vec2 rn = rel / max(hit_half, vec2(1.0));
+    vec2 convex_lens = rn * (0.24 + 0.16 * dot(rn, rn));
+    vec2 liquid_wave = vec2(sin(rel.y * 0.032 + rel.x * 0.014),
+                            cos(rel.x * 0.032 - rel.y * 0.014)) * 0.048 * t;
 
-    /* Physical Snell law refraction (crown glass IOR = 1.52) + Settings level scaling */
-    float lens_depth = (pc.level == 1) ? 18.0 : ((pc.level == 3) ? 44.0 : 30.0);
-    vec3 refr = refract(vec3(0.0, 0.0, -1.0), normal, 1.0 / 1.52);
+    /* 3. Secondary inner capsule meniscus for Quick Settings tiles & sliders inside Control Center */
+    vec2 tile_tilt = vec2(0.0);
+    float tile_rim = 0.0;
+    if (hit_kind >= 1.5) {
+        float ax = glass_alpha_field(p + ivec2(3, 0)) - glass_alpha_field(p - ivec2(3, 0));
+        float ay = glass_alpha_field(p + ivec2(0, 3)) - glass_alpha_field(p - ivec2(0, 3));
+        vec2 g_tile = vec2(ax, ay);
+        float gm = length(g_tile);
+        if (gm > 0.018) {
+            tile_tilt = -normalize(g_tile) * clamp(gm * 3.4, 0.0, 0.58);
+            tile_rim = clamp(gm * 2.2, 0.0, 0.30);
+        }
+    }
+
+    vec2 xy_slope = grad * sin_theta + convex_lens + liquid_wave + tile_tilt;
+    float slope_sq = dot(xy_slope, xy_slope);
+    vec3 normal = normalize(vec3(xy_slope, sqrt(max(1.0 - min(slope_sq, 0.88), 0.12))));
+
+    /* Physical Snell law refraction (high-dispersion flint/crown liquid crystal IOR = 1.54) */
+    float lens_depth = (pc.level == 1) ? 34.0 : ((pc.level == 3) ? 76.0 : 54.0);
+    vec3 refr = refract(vec3(0.0, 0.0, -1.0), normal, 1.0 / 1.54);
     vec2 disp = refr.xy * lens_depth;
 
-    /* 3-channel RGB prismatic chromatic dispersion (Kyant0/AndroidLiquidGlass) */
-    float col_r = sample_frosted_backdrop(pf + disp * 0.82).r;
-    float col_g = sample_frosted_backdrop(pf + disp * 1.00).g;
-    float col_b = sample_frosted_backdrop(pf + disp * 1.18).b;
+    /* 3-channel RGB prismatic chromatic dispersion */
+    float col_r = sample_optical_backdrop(pf + disp * 0.80).r;
+    float col_g = sample_optical_backdrop(pf + disp * 1.00).g;
+    float col_b = sample_optical_backdrop(pf + disp * 1.22).b;
     vec3 refr_rgb = vec3(col_r, col_g, col_b);
 
-    /* 1.26x vibrancy saturation boost so refracted colors stay luminous through frosted crystal */
+    /* 1.30x vibrancy saturation boost */
     float luma = dot(refr_rgb, vec3(0.2126, 0.7152, 0.0722));
-    vec3 vibrant = clamp(mix(vec3(luma), refr_rgb, 1.26), vec3(0.0), vec3(1.0));
+    vec3 vibrant = clamp(mix(vec3(luma), refr_rgb, 1.30), vec3(0.0), vec3(1.0));
 
-    /* Dual Blinn-Phong + Fresnel directional rim highlights (styropyr0/Prismal) */
-    float fresnel = pow(1.0 - normal.z, 3.0) * 0.25;
-    float spec_tl = pow(max(dot(normal.xy, normalize(vec2(-0.55, -0.83))), 0.0), 4.0) * (1.0 - t) * 0.42;
-    float spec_br = pow(max(dot(normal.xy, normalize(vec2(0.55, 0.83))), 0.0), 5.0) * (1.0 - t) * 0.18;
-    vec3 glass_backdrop = clamp(vibrant + vec3(fresnel + spec_tl) + vec3(0.76, 0.87, 1.0) * spec_br,
-                                vec3(0.0), vec3(1.0));
+    /* Dual Blinn-Phong + Fresnel directional rim sheen + crisp 1.8px crystal border */
+    float fresnel = pow(1.0 - normal.z, 2.8) * 0.30;
+    float spec_tl = pow(max(dot(normal.xy, normalize(vec2(-0.58, -0.81))), 0.0), 3.5) * (1.0 - t) * 0.50;
+    float spec_br = pow(max(dot(normal.xy, normalize(vec2(0.58, 0.81))), 0.0), 4.5) * (1.0 - t) * 0.24;
+    float crisp_rim = smoothstep(-2.4, -0.2, hit_dist) * 0.32;
+    vec3 glass_backdrop = clamp(
+        vibrant + vec3(fresnel + spec_tl + crisp_rim + tile_rim * 0.65) + vec3(0.76, 0.88, 1.0) * (spec_br + tile_rim * 0.35),
+        vec3(0.0), vec3(1.0)
+    );
 
-    /* Re-composite unwarped foreground UI (Taskbar "F" icon, app icons, Control Center sliders & text) */
+    /* Re-composite foreground UI:
+     * - Opaque-forced Taskbar background carrier (#111927 / #EBF3FF) becomes 84% refracted live crystal + 16% glass veil
+     * - App icons, Google-gradient "F" icon, QS icons, sliders & text remain 100% razor-sharp! */
     vec4 ov_here = eval_overlay_stack(p);
-    vec3 final_rgb = glass_backdrop * (1.0 - ov_here.a) + ov_here.rgb;
+    vec3 final_rgb;
+    if (hit_kind < 1.5 && is_taskbar_carrier(ov_here)) {
+        final_rgb = mix(glass_backdrop, ov_here.rgb, 0.16);
+    } else {
+        final_rgb = glass_backdrop * (1.0 - ov_here.a) + ov_here.rgb;
+    }
 
     float edge_aa = clamp(0.5 - hit_dist, 0.0, 1.0);
     vec3 blended = mix(orig_comp.rgb, final_rgb, edge_aa);

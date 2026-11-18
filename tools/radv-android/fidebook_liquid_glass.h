@@ -4,15 +4,16 @@
  * Optical physics adapted from open-source Android Liquid Glass projects:
  *   - Kyant0/AndroidLiquidGlass (io.github.kyant0:backdrop, Apache-2.0):
  *       Rounded-rectangle Signed Distance Field (sdRoundedBox), meniscus edge lens refraction,
- *       3-channel RGB chromatic dispersion, 1.26x vibrancy boost, and Fresnel rim sheen.
+ *       3-channel RGB chromatic dispersion, 1.30x vibrancy boost, and Fresnel rim sheen.
  *   - styropyr0/Prismal & PrismalAGSL (MIT):
- *       Circular-arc dome height field h(t) = sqrt(2t - t^2), analytical surface normal,
- *       Snell's law refraction (IOR = 1.52), frosted micro-blur, and dual Blinn-Phong highlights.
+ *       Circular-arc dome height field h(t) = sqrt(2t - t^2), continuous interior convex lens,
+ *       analytical surface normal, Snell's law refraction (IOR = 1.54), crisp micro-polish,
+ *       inner Quick Settings tile meniscus bevels, and dual Blinn-Phong specular highlights.
  *
  * Applies real-time cross-window background refraction to:
- *   1. Taskbar / Dock (com.google.android.apps.nexuslauncher)
+ *   1. Taskbar / Dock (com.google.android.apps.nexuslauncher — including opaque carrier unmixing via bg_img)
  *   2. App Menu / All Apps Drawer (com.google.android.apps.nexuslauncher)
- *   3. Control Center / Quick Settings & Notification Shade (com.android.systemui)
+ *   3. Control Center / Quick Settings + Inner Tiles & Notification Shade (com.android.systemui)
  *
  * Live runtime toggle in Settings (with zero reboot required):
  *   - persist.fidebook.liquid_glass       : "1" / "on" / "" (default ON), "0" / "off" (OFF)
@@ -23,9 +24,10 @@
 
 #if DETECT_OS_ANDROID
 
-#define FIDEBOOK_GLASS_MAX_OV   3u
-#define FIDEBOOK_GLASS_SLOTS    8u
-#define FIDEBOOK_GLASS_MAX_PEND 8u
+#define FIDEBOOK_GLASS_MAX_OV    3u
+#define FIDEBOOK_GLASS_SLOTS     8u
+#define FIDEBOOK_GLASS_MAX_PEND  8u
+#define FIDEBOOK_GLASS_MAX_LIVE  64u
 
 struct fidebook_glass_pc {
    int32_t dims[2];       /* screen width, height */
@@ -41,9 +43,15 @@ struct fidebook_glass_ctx {
    uint32_t height;
    uint32_t qf_index;
    uint32_t seq;
+   uint64_t next_img_id;
+
+   /* Live AHB image registry so cached VkDescriptorSets resolve safely by monotonic ID */
+   uint64_t live_ids[FIDEBOOK_GLASS_MAX_LIVE];
+   struct radv_image *live_imgs[FIDEBOOK_GLASS_MAX_LIVE];
 
    struct radv_image *pending_ov[FIDEBOOK_GLASS_MAX_PEND];
    uint32_t pending_count;
+   struct radv_image *pending_bg;
 
    VkDescriptorSetLayout det_dsl;
    VkPipelineLayout det_pl;
@@ -68,6 +76,10 @@ struct fidebook_glass_ctx {
    VkImage comp_img;
    VkDeviceMemory comp_mem;
    VkImageView comp_view;
+
+   VkImage bg_img;
+   VkDeviceMemory bg_mem;
+   VkImageView bg_view;
 
    VkImage ov_img[FIDEBOOK_GLASS_MAX_OV];
    VkDeviceMemory ov_mem[FIDEBOOK_GLASS_MAX_OV];
@@ -113,6 +125,52 @@ fidebook_liquid_glass_level(void)
    return 2;
 }
 
+static struct fidebook_glass_ctx *
+fidebook_glass_get_ctx(struct radv_device *device)
+{
+   if (device->fidebook_glass)
+      return (struct fidebook_glass_ctx *)device->fidebook_glass;
+   struct fidebook_glass_ctx *nctx = calloc(1, sizeof(*nctx));
+   if (!nctx)
+      return NULL;
+   simple_mtx_init(&nctx->mtx, mtx_plain);
+   nctx->next_img_id = 1ULL;
+   device->fidebook_glass = nctx;
+   return nctx;
+}
+
+void
+fidebook_glass_register_image(struct radv_device *device, struct radv_image *image)
+{
+   if (!device || !image)
+      return;
+   if (fidebook_get_proc_info(NULL) != 2)
+      return;
+   struct fidebook_glass_ctx *ctx = fidebook_glass_get_ctx(device);
+   if (!ctx)
+      return;
+
+   simple_mtx_lock(&ctx->mtx);
+   if (!image->fidebook_img_id)
+      image->fidebook_img_id = ctx->next_img_id++;
+
+   int free_slot = -1;
+   for (uint32_t i = 0; i < FIDEBOOK_GLASS_MAX_LIVE; i++) {
+      if (ctx->live_imgs[i] == image) {
+         ctx->live_ids[i] = image->fidebook_img_id;
+         simple_mtx_unlock(&ctx->mtx);
+         return;
+      }
+      if (free_slot < 0 && ctx->live_imgs[i] == NULL)
+         free_slot = (int)i;
+   }
+   if (free_slot < 0)
+      free_slot = (int)(image->fidebook_img_id % FIDEBOOK_GLASS_MAX_LIVE);
+   ctx->live_ids[free_slot] = image->fidebook_img_id;
+   ctx->live_imgs[free_slot] = image;
+   simple_mtx_unlock(&ctx->mtx);
+}
+
 static void
 fidebook_glass_free_images(struct radv_device *device, struct fidebook_glass_ctx *ctx)
 {
@@ -132,6 +190,10 @@ fidebook_glass_free_images(struct radv_device *device, struct fidebook_glass_ctx
    if (ctx->comp_view) { dt->DestroyImageView(dev_h, ctx->comp_view, NULL); ctx->comp_view = VK_NULL_HANDLE; }
    if (ctx->comp_img)  { dt->DestroyImage(dev_h, ctx->comp_img, NULL);       ctx->comp_img = VK_NULL_HANDLE; }
    if (ctx->comp_mem)  { dt->FreeMemory(dev_h, ctx->comp_mem, NULL);         ctx->comp_mem = VK_NULL_HANDLE; }
+
+   if (ctx->bg_view)   { dt->DestroyImageView(dev_h, ctx->bg_view, NULL);   ctx->bg_view = VK_NULL_HANDLE; }
+   if (ctx->bg_img)    { dt->DestroyImage(dev_h, ctx->bg_img, NULL);         ctx->bg_img = VK_NULL_HANDLE; }
+   if (ctx->bg_mem)    { dt->FreeMemory(dev_h, ctx->bg_mem, NULL);           ctx->bg_mem = VK_NULL_HANDLE; }
 
    for (uint32_t i = 0; i < FIDEBOOK_GLASS_MAX_OV; i++) {
       if (ctx->ov_view[i]) { dt->DestroyImageView(dev_h, ctx->ov_view[i], NULL); ctx->ov_view[i] = VK_NULL_HANDLE; }
@@ -159,6 +221,14 @@ fidebook_glass_on_image_destroy(struct radv_device *device, struct radv_image *i
          ctx->pending_ov[dst++] = ctx->pending_ov[i];
    }
    ctx->pending_count = dst;
+   if (ctx->pending_bg == image)
+      ctx->pending_bg = NULL;
+   for (uint32_t i = 0; i < FIDEBOOK_GLASS_MAX_LIVE; i++) {
+      if (ctx->live_imgs[i] == image) {
+         ctx->live_imgs[i] = NULL;
+         ctx->live_ids[i] = 0;
+      }
+   }
    simple_mtx_unlock(&ctx->mtx);
 }
 
@@ -196,17 +266,46 @@ fidebook_glass_device_finish(struct radv_device *device)
    free(ctx);
 }
 
-static struct fidebook_glass_ctx *
-fidebook_glass_get_ctx(struct radv_device *device)
+static void
+fidebook_glass_note_image_locked(struct radv_device *device, struct fidebook_glass_ctx *ctx,
+                                 struct radv_image *image)
 {
-   if (device->fidebook_glass)
-      return (struct fidebook_glass_ctx *)device->fidebook_glass;
-   struct fidebook_glass_ctx *nctx = calloc(1, sizeof(*nctx));
-   if (!nctx)
-      return NULL;
-   simple_mtx_init(&nctx->mtx, mtx_plain);
-   device->fidebook_glass = nctx;
-   return nctx;
+   if (!image || ctx->in_submit)
+      return;
+   if (image->vk.format != VK_FORMAT_R8G8B8A8_UNORM &&
+       image->vk.format != VK_FORMAT_B8G8R8A8_UNORM)
+      return;
+
+   /* Lazily refresh kernel amdgpu BO umd_metadata tag in case producer stamped after first import */
+   uint32_t tag = image->fidebook_tag;
+   if (tag == 0 && image->fidebook_is_ahb && image->bindings[0].bo &&
+       device->ws && device->ws->buffer_get_metadata) {
+      struct radeon_bo_metadata md;
+      memset(&md, 0, sizeof(md));
+      device->ws->buffer_get_metadata(device->ws, image->bindings[0].bo, &md);
+      if (md.size_metadata >= 232 && md.metadata[56] == FIDEBOOK_BO_META_MAGIC) {
+         tag = md.metadata[57];
+         image->fidebook_tag = tag;
+      }
+   }
+
+   if (tag == FIDEBOOK_TAG_LAUNCHER || tag == FIDEBOOK_TAG_SYSUI) {
+      /* Ignore thin SystemUI status bar (h < 180); keep Taskbar (Launcher h >= 36), App Menu & Control Center */
+      if (tag == FIDEBOOK_TAG_SYSUI && image->vk.extent.height < 180)
+         return;
+      if (image->vk.extent.width < 200 || image->vk.extent.height < 36)
+         return;
+      for (uint32_t i = 0; i < ctx->pending_count; i++) {
+         if (ctx->pending_ov[i] == image)
+            return;
+      }
+      if (ctx->pending_count < FIDEBOOK_GLASS_MAX_PEND)
+         ctx->pending_ov[ctx->pending_count++] = image;
+   } else if (tag == 0 && image->fidebook_is_ahb &&
+              image->vk.extent.width >= 600 && image->vk.extent.height >= 400) {
+      /* Fullscreen / desktop backdrop layer (Wallpaper or Maximized App Window) drawn below overlays */
+      ctx->pending_bg = image;
+   }
 }
 
 void
@@ -214,33 +313,38 @@ fidebook_glass_note_sampled_image(struct radv_device *device, struct radv_image 
 {
    if (!device || !image)
       return;
-   uint32_t tag = image->fidebook_tag;
-   if (tag != FIDEBOOK_TAG_LAUNCHER && tag != FIDEBOOK_TAG_SYSUI)
+   if (fidebook_get_proc_info(NULL) != 2)
+      return;
+   if (fidebook_liquid_glass_level() <= 0)
+      return;
+   struct fidebook_glass_ctx *ctx = fidebook_glass_get_ctx(device);
+   if (!ctx)
+      return;
+   simple_mtx_lock(&ctx->mtx);
+   fidebook_glass_note_image_locked(device, ctx, image);
+   simple_mtx_unlock(&ctx->mtx);
+}
+
+void
+fidebook_glass_note_sampled_id(struct radv_device *device, uint64_t img_id)
+{
+   if (!device || !img_id || !device->fidebook_glass)
       return;
    if (fidebook_get_proc_info(NULL) != 2)
       return;
    if (fidebook_liquid_glass_level() <= 0)
       return;
-   /* Ignore thin SystemUI status bar (h < 200); keep full Shade / Control Center window */
-   if (tag == FIDEBOOK_TAG_SYSUI && image->vk.extent.height < 200)
-      return;
-   if (image->vk.extent.width < 256 || image->vk.extent.height < 36)
-      return;
-
-   struct fidebook_glass_ctx *ctx = fidebook_glass_get_ctx(device);
-   if (!ctx)
-      return;
-
+   struct fidebook_glass_ctx *ctx = (struct fidebook_glass_ctx *)device->fidebook_glass;
    simple_mtx_lock(&ctx->mtx);
-   /* Deduplicate while preserving back-to-front draw order */
-   for (uint32_t i = 0; i < ctx->pending_count; i++) {
-      if (ctx->pending_ov[i] == image) {
-         simple_mtx_unlock(&ctx->mtx);
-         return;
+   struct radv_image *found = NULL;
+   for (uint32_t i = 0; i < FIDEBOOK_GLASS_MAX_LIVE; i++) {
+      if (ctx->live_ids[i] == img_id && ctx->live_imgs[i] != NULL) {
+         found = ctx->live_imgs[i];
+         break;
       }
    }
-   if (ctx->pending_count < FIDEBOOK_GLASS_MAX_PEND)
-      ctx->pending_ov[ctx->pending_count++] = image;
+   if (found)
+      fidebook_glass_note_image_locked(device, ctx, found);
    simple_mtx_unlock(&ctx->mtx);
 }
 
@@ -284,18 +388,19 @@ fidebook_glass_ensure_ready(struct radv_device *device, struct fidebook_glass_ct
       if (dt->CreatePipelineLayout(dev_h, &det_pl_ci, NULL, &ctx->det_pl) != VK_SUCCESS)
          goto fail;
 
-      /* app_ds: 0 = comp_img, 1..3 = ov0..ov2, 4 = BoxBuf, 5 = out_img */
-      VkDescriptorSetLayoutBinding app_b[6] = {
+      /* app_ds: 0 = comp_img, 1..3 = ov0..ov2, 4 = BoxBuf, 5 = out_img, 6 = bg_img */
+      VkDescriptorSetLayoutBinding app_b[7] = {
          {0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
          {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
          {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
          {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
          {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
          {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+         {6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
       };
       VkDescriptorSetLayoutCreateInfo app_dsl_ci = {
          .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-         .bindingCount = 6,
+         .bindingCount = 7,
          .pBindings = app_b,
       };
       if (dt->CreateDescriptorSetLayout(dev_h, &app_dsl_ci, NULL, &ctx->app_dsl) != VK_SUCCESS)
@@ -342,7 +447,7 @@ fidebook_glass_ensure_ready(struct radv_device *device, struct fidebook_glass_ct
          goto fail;
 
       VkDescriptorPoolSize ps[2] = {
-         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 16},
+         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 20},
          {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4},
       };
       VkDescriptorPoolCreateInfo dp_ci = {
@@ -421,6 +526,11 @@ fidebook_glass_ensure_ready(struct radv_device *device, struct fidebook_glass_ct
                                        &ctx->comp_img, &ctx->comp_mem, &ctx->comp_view);
       if (r != VK_SUCCESS) goto fail;
 
+      r = fidebook_alloc_scratch_image(device, w, h,
+                                       VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
+                                       &ctx->bg_img, &ctx->bg_mem, &ctx->bg_view);
+      if (r != VK_SUCCESS) goto fail;
+
       for (uint32_t i = 0; i < FIDEBOOK_GLASS_MAX_OV; i++) {
          r = fidebook_alloc_scratch_image(device, w, h,
                                           VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
@@ -437,6 +547,7 @@ fidebook_glass_ensure_ready(struct radv_device *device, struct fidebook_glass_ct
       ctx->height = h;
 
       VkDescriptorImageInfo di_comp = {VK_NULL_HANDLE, ctx->comp_view, VK_IMAGE_LAYOUT_GENERAL};
+      VkDescriptorImageInfo di_bg   = {VK_NULL_HANDLE, ctx->bg_view,   VK_IMAGE_LAYOUT_GENERAL};
       VkDescriptorImageInfo di_ov[FIDEBOOK_GLASS_MAX_OV] = {
          {VK_NULL_HANDLE, ctx->ov_view[0], VK_IMAGE_LAYOUT_GENERAL},
          {VK_NULL_HANDLE, ctx->ov_view[1], VK_IMAGE_LAYOUT_GENERAL},
@@ -445,7 +556,7 @@ fidebook_glass_ensure_ready(struct radv_device *device, struct fidebook_glass_ct
       VkDescriptorImageInfo di_out = {VK_NULL_HANDLE, ctx->out_view, VK_IMAGE_LAYOUT_GENERAL};
       VkDescriptorBufferInfo db_box = {ctx->box_buf, 0, 512};
 
-      VkWriteDescriptorSet writes[10] = {
+      VkWriteDescriptorSet writes[11] = {
          {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, ctx->det_ds, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  &di_ov[0], NULL, NULL},
          {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, ctx->det_ds, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  &di_ov[1], NULL, NULL},
          {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, ctx->det_ds, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  &di_ov[2], NULL, NULL},
@@ -457,8 +568,9 @@ fidebook_glass_ensure_ready(struct radv_device *device, struct fidebook_glass_ct
          {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, ctx->app_ds, 3, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  &di_ov[2], NULL, NULL},
          {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, ctx->app_ds, 4, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &db_box, NULL},
          {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, ctx->app_ds, 5, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  &di_out,   NULL, NULL},
+         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, ctx->app_ds, 6, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  &di_bg,    NULL, NULL},
       };
-      dt->UpdateDescriptorSets(dev_h, 10, writes, 0, NULL);
+      dt->UpdateDescriptorSets(dev_h, 11, writes, 0, NULL);
    }
 
    return true;
@@ -481,7 +593,7 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
        target_img->vk.format != VK_FORMAT_B8G8R8A8_UNORM)
       return VK_NULL_HANDLE;
 
-   /* Pick up to 3 most-topmost overlay layers matching screen width */
+   /* Pick up to 3 most-topmost overlay layers matching screen bounds */
    struct radv_image *chosen[FIDEBOOK_GLASS_MAX_OV] = {NULL, NULL, NULL};
    uint32_t ov_cnt = 0;
    uint32_t start_i = (ctx->pending_count > FIDEBOOK_GLASS_MAX_OV)
@@ -500,6 +612,13 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
    }
    if (ov_cnt == 0)
       return VK_NULL_HANDLE;
+
+   struct radv_image *bg_src = ctx->pending_bg;
+   if (bg_src && (bg_src == target_img ||
+                  (bg_src->vk.format != VK_FORMAT_R8G8B8A8_UNORM &&
+                   bg_src->vk.format != VK_FORMAT_B8G8R8A8_UNORM))) {
+      bg_src = NULL;
+   }
 
    if (!fidebook_glass_ensure_ready(device, ctx, qf_index, w, h))
       return VK_NULL_HANDLE;
@@ -520,8 +639,8 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
    VkImage target_h = radv_image_to_handle(target_img);
    VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 
-   /* 1. Transition target_img + overlay sources to TRANSFER_SRC and scratch images to TRANSFER_DST */
-   VkImageMemoryBarrier pre_b[2 + FIDEBOOK_GLASS_MAX_OV * 2];
+   /* 1. Transition target_img, bg_src & overlay sources to TRANSFER_SRC and scratch images to TRANSFER_DST */
+   VkImageMemoryBarrier pre_b[4 + FIDEBOOK_GLASS_MAX_OV * 2];
    uint32_t nb = 0;
    pre_b[nb++] = (VkImageMemoryBarrier){
       VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
@@ -535,6 +654,20 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
       VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
       VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, ctx->comp_img, range,
    };
+   pre_b[nb++] = (VkImageMemoryBarrier){
+      VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
+      0, VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, ctx->bg_img, range,
+   };
+   if (bg_src) {
+      pre_b[nb++] = (VkImageMemoryBarrier){
+         VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
+         VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+         VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+         VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, radv_image_to_handle(bg_src), range,
+      };
+   }
    for (uint32_t i = 0; i < ov_cnt; i++) {
       pre_b[nb++] = (VkImageMemoryBarrier){
          VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
@@ -560,6 +693,29 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
    dt->CmdCopyImage(cb, target_h, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                     ctx->comp_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &full_copy);
 
+   /* Populate unoccluded live backdrop (Wallpaper / Maximized Window) for opaque-carrier Taskbar refraction */
+   dt->CmdCopyImage(cb, target_h, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    ctx->bg_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &full_copy);
+   if (bg_src) {
+      uint32_t bw = bg_src->vk.extent.width;
+      uint32_t bh = bg_src->vk.extent.height;
+      uint32_t cw = (bw < w) ? bw : w;
+      uint32_t ch = (bh < h) ? bh : h;
+      int32_t sx = (bw > w) ? (int32_t)((bw - w) / 2) : 0;
+      int32_t sy = (bh > h) ? (int32_t)((bh - h) / 2) : 0;
+      int32_t dx = (bw < w) ? (int32_t)((w - bw) / 2) : 0;
+      int32_t dy = (bh < h) ? (int32_t)((h - bh) / 2) : 0;
+      VkImageCopy bg_copy = {
+         .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+         .srcOffset = {sx, sy, 0},
+         .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+         .dstOffset = {dx, dy, 0},
+         .extent = {cw, ch, 1},
+      };
+      dt->CmdCopyImage(cb, radv_image_to_handle(bg_src), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       ctx->bg_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bg_copy);
+   }
+
    VkClearColorValue zero_col = {{0.0f, 0.0f, 0.0f, 0.0f}};
    for (uint32_t i = 0; i < ov_cnt; i++) {
       uint32_t ow = chosen[i]->vk.extent.width;
@@ -583,8 +739,8 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
                        ctx->ov_img[i], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &ov_copy);
    }
 
-   /* 2. Transition scratch images to GENERAL for compute & restore overlay source images to SHADER_READ_ONLY */
-   VkImageMemoryBarrier comp_b[2 + FIDEBOOK_GLASS_MAX_OV * 2];
+   /* 2. Transition scratch images to GENERAL for compute & restore source images to SHADER_READ_ONLY */
+   VkImageMemoryBarrier comp_b[4 + FIDEBOOK_GLASS_MAX_OV * 2];
    uint32_t nc = 0;
    comp_b[nc++] = (VkImageMemoryBarrier){
       VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
@@ -594,10 +750,24 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
    };
    comp_b[nc++] = (VkImageMemoryBarrier){
       VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
+      VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+      VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, ctx->bg_img, range,
+   };
+   comp_b[nc++] = (VkImageMemoryBarrier){
+      VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
       0, VK_ACCESS_SHADER_WRITE_BIT,
       VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
       VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, ctx->out_img, range,
    };
+   if (bg_src) {
+      comp_b[nc++] = (VkImageMemoryBarrier){
+         VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
+         VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+         VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, radv_image_to_handle(bg_src), range,
+      };
+   }
    for (uint32_t i = 0; i < ov_cnt; i++) {
       comp_b[nc++] = (VkImageMemoryBarrier){
          VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
@@ -644,7 +814,7 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
    dt->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                           0, 1, &mb_box, 0, NULL, 0, NULL);
 
-   /* 4. Apply SDF meniscus Snell's-law refraction + RGB dispersion + vibrancy + Fresnel rim + sharp UI re-composite */
+   /* 4. Apply dual-zone Snell's-law refraction + convex dome + tile bevels + RGB dispersion + Fresnel rim */
    dt->CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx->app_pipe);
    dt->CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx->app_pl, 0, 1, &ctx->app_ds, 0, NULL);
    dt->CmdPushConstants(cb, ctx->app_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
@@ -696,8 +866,10 @@ radv_QueueSubmit2(VkQueue _queue, uint32_t submitCount, const VkSubmitInfo2 *pSu
 
    simple_mtx_lock(&ctx->mtx);
    if (ctx->in_submit || level <= 0 || ctx->pending_count == 0) {
-      if (level <= 0)
+      if (level <= 0) {
          ctx->pending_count = 0;
+         ctx->pending_bg = NULL;
+      }
       simple_mtx_unlock(&ctx->mtx);
       return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);
    }
@@ -723,6 +895,7 @@ radv_QueueSubmit2(VkQueue _queue, uint32_t submitCount, const VkSubmitInfo2 *pSu
    ctx->in_submit = true;
    VkCommandBuffer glass_cb = fidebook_glass_record_cb(device, ctx, queue->vk.queue_family_index, target_img, level);
    ctx->pending_count = 0;
+   /* Keep pending_bg sticky across frames in case SurfaceFlinger caches background sets across submits */
    ctx->in_submit = false;
 
    if (glass_cb == VK_NULL_HANDLE) {

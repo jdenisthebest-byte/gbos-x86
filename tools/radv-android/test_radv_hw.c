@@ -779,27 +779,31 @@ int main(int argc, char **argv) {
 
         const uint32_t GW = 640, GH = 480;
         const VkDeviceSize gbytes = (VkDeviceSize)GW * GH * 4;
+        uint32_t *raw_bg    = calloc(GW * GH, 4);
         uint32_t *base_comp = calloc(GW * GH, 4);
         uint32_t *ov_launch = calloc(GW * GH, 4);
         uint32_t *ov_sysui  = calloc(GW * GH, 4);
 
-        /* Build patterned live desktop wallpaper + app window + 3 translucent glass surfaces:
-         *   1. Taskbar:        x in [80..560),  y in [412..468), foreground "F" icon [108..126, 428..450)
-         *   2. App Menu:       x in [36..288),  y in [56..356),  foreground app icon [120..146, 160..186)
-         *   3. Control Center: x in [336..604), y in [56..356),  foreground slider   [420..520, 104..122) */
+        /* Build patterned live desktop wallpaper + app window + 3 glass surfaces:
+         *   1. Taskbar:        x in [80..560),  y in [412..468), OPAQUE carrier #FF111927 (as forced by TaskbarDragLayerController!)
+         *                      + foreground Google-blue "F" icon [108..126, 428..450)
+         *   2. App Menu:       x in [36..288),  y in [56..356),  translucent glass + foreground app icon [120..146, 160..186)
+         *   3. Control Center: x in [336..604), y in [56..356),  translucent glass + inner QS tile [360..480, 160..220)
+         *                      + foreground slider [420..520, 104..122) */
         for (uint32_t y = 0; y < GH; y++) {
             for (uint32_t x = 0; x < GW; x++) {
                 uint8_t br = ((x / 18) & 1) ? 236 : 28;
                 uint8_t bg = ((y / 18) & 1) ? 214 : 44;
                 uint8_t bb = (((x + y) / 22) & 1) ? 248 : 36;
+                raw_bg[y * GW + x] = 0xFF000000u | ((uint32_t)bb << 16) | ((uint32_t)bg << 8) | br;
 
                 uint8_t l_r = 0, l_g = 0, l_b = 0, l_a = 0;
-                /* Taskbar glass + sharp foreground "F" button */
+                /* Taskbar glass (alpha=255 forced #111927 carrier!) + sharp foreground "F" button */
                 if (x >= 80 && x < 560 && y >= 412 && y < 468) {
                     if (x >= 108 && x < 126 && y >= 428 && y < 450) {
                         l_r = 66; l_g = 133; l_b = 244; l_a = 255;
                     } else {
-                        l_r = 5; l_g = 7; l_b = 11; l_a = 54;
+                        l_r = 17; l_g = 25; l_b = 39; l_a = 255;
                     }
                 }
                 /* App Menu glass + sharp foreground app icon */
@@ -807,18 +811,20 @@ int main(int argc, char **argv) {
                     if (x >= 120 && x < 146 && y >= 160 && y < 186) {
                         l_r = 234; l_g = 67; l_b = 53; l_a = 255;
                     } else {
-                        l_r = 6; l_g = 8; l_b = 12; l_a = 52;
+                        l_r = 3; l_g = 4; l_b = 6; l_a = 38;
                     }
                 }
                 ov_launch[y * GW + x] = ((uint32_t)l_a << 24) | ((uint32_t)l_b << 16) | ((uint32_t)l_g << 8) | l_r;
 
                 uint8_t s_r = 0, s_g = 0, s_b = 0, s_a = 0;
-                /* Control Center glass + sharp foreground brightness slider */
+                /* Control Center glass + inner translucent QS tile + sharp foreground brightness slider */
                 if (x >= 336 && x < 604 && y >= 56 && y < 356) {
                     if (x >= 420 && x < 520 && y >= 104 && y < 122) {
                         s_r = 250; s_g = 252; s_b = 255; s_a = 255;
+                    } else if (x >= 360 && x < 480 && y >= 160 && y < 220) {
+                        s_r = 10; s_g = 15; s_b = 24; s_a = 68;
                     } else {
-                        s_r = 6; s_g = 9; s_b = 14; s_a = 54;
+                        s_r = 3; s_g = 4; s_b = 8; s_a = 38;
                     }
                 }
                 ov_sysui[y * GW + x] = ((uint32_t)s_a << 24) | ((uint32_t)s_b << 16) | ((uint32_t)s_g << 8) | s_r;
@@ -870,11 +876,12 @@ int main(int argc, char **argv) {
             }
         }
 
-        VkImage g_imgs[3] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
-        VkDeviceMemory g_mems[3] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
-        VkImageView g_views[3] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
-        const char *tags[3] = {"3", "1", "2"}; /* 0=ClientTarget(3), 1=Launcher(1), 2=SystemUI(2) */
-        for (int i = 0; i < 3; i++) {
+        VkImage g_imgs[4] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+        VkDeviceMemory g_mems[4] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+        VkImageView g_views[4] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+        /* 0=ClientTarget(3), 1=Launcher(1), 2=SystemUI(2), 3=LiveWallpaperBackdrop(4) */
+        const char *tags[4] = {"3", "1", "2", "4"};
+        for (int i = 0; i < 4; i++) {
             setenv("FIDEBOOK_TEST_NEXT_TAG", tags[i], 1);
             VkImageCreateInfo gici = {
                 .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -913,14 +920,14 @@ int main(int argc, char **argv) {
             VK_CHECK(pfn_vkCreateImageView(device, &ivci, NULL, &g_views[i]));
         }
 
-        /* Upload Launcher & SystemUI overlay images once */
-        const uint32_t *src_bufs[3] = {base_comp, ov_launch, ov_sysui};
+        /* Upload ClientTarget, Launcher, SystemUI, and Live Wallpaper images */
+        const uint32_t *src_bufs[4] = {base_comp, ov_launch, ov_sysui, raw_bg};
         VkImageSubresourceRange grange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         VkBufferImageCopy gbic = {
             .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
             .imageExtent = {GW, GH, 1},
         };
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             memcpy(gpx, src_bufs[i], gbytes);
             VK_CHECK(pfn_vkResetCommandBuffer(cb0, 0));
             VK_CHECK(pfn_vkBeginCommandBuffer(cb0, &begin_info));
@@ -940,7 +947,7 @@ int main(int argc, char **argv) {
             VK_CHECK(pfn_vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ULL));
         }
 
-        /* Create sampler + descriptor set to emulate SurfaceFlinger sampling Launcher & SystemUI layers */
+        /* Create 3 separate single-texture VkDescriptorSets (matching Skia GaneshVk cached GrVkImage sets!) */
         VkSamplerCreateInfo samp_ci = {
             .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
             .magFilter = VK_FILTER_LINEAR,
@@ -949,48 +956,54 @@ int main(int argc, char **argv) {
         VkSampler samp = VK_NULL_HANDLE;
         VK_CHECK(pfn_vkCreateSampler(device, &samp_ci, NULL, &samp));
 
-        VkDescriptorSetLayoutBinding sb[2] = {
-            {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
-            {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
-        };
+        VkDescriptorSetLayoutBinding sb = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
         VkDescriptorSetLayoutCreateInfo sdsl_ci = {
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-            .bindingCount = 2,
-            .pBindings = sb,
+            .bindingCount = 1,
+            .pBindings = &sb,
         };
         VkDescriptorSetLayout sdsl = VK_NULL_HANDLE;
         VK_CHECK(pfn_vkCreateDescriptorSetLayout(device, &sdsl_ci, NULL, &sdsl));
-        VkDescriptorPoolSize sps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2};
+        VkPipelineLayoutCreateInfo spl_ci = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+            .setLayoutCount = 1,
+            .pSetLayouts = &sdsl,
+        };
+        VkPipelineLayout spl = VK_NULL_HANDLE;
+        VK_CHECK(pfn_vkCreatePipelineLayout(device, &spl_ci, NULL, &spl));
+
+        VkDescriptorPoolSize sps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3};
         VkDescriptorPoolCreateInfo sdp_ci = {
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-            .maxSets = 1,
+            .maxSets = 3,
             .poolSizeCount = 1,
             .pPoolSizes = &sps,
         };
         VkDescriptorPool sdp = VK_NULL_HANDLE;
         VK_CHECK(pfn_vkCreateDescriptorPool(device, &sdp_ci, NULL, &sdp));
-        VkDescriptorSet sds = VK_NULL_HANDLE;
+        VkDescriptorSetLayout sdsls[3] = {sdsl, sdsl, sdsl};
+        VkDescriptorSet sds[3] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
         VkDescriptorSetAllocateInfo sds_ai = {
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
             .descriptorPool = sdp,
-            .descriptorSetCount = 1,
-            .pSetLayouts = &sdsl,
+            .descriptorSetCount = 3,
+            .pSetLayouts = sdsls,
         };
-        VK_CHECK(pfn_vkAllocateDescriptorSets(device, &sds_ai, &sds));
+        VK_CHECK(pfn_vkAllocateDescriptorSets(device, &sds_ai, sds));
 
-        VkDescriptorImageInfo di_ov[2] = {
+        /* Update descriptor sets ONCE before Frame 1 (0=Wallpaper, 1=Launcher, 2=SystemUI) */
+        VkDescriptorImageInfo di_layers[3] = {
+            {samp, g_views[3], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {samp, g_views[1], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {samp, g_views[2], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         };
-        VkWriteDescriptorSet sw[2] = {
-            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, sds, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &di_ov[0], NULL, NULL},
-            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, sds, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &di_ov[1], NULL, NULL},
+        VkWriteDescriptorSet sw[3] = {
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, sds[0], 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &di_layers[0], NULL, NULL},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, sds[1], 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &di_layers[1], NULL, NULL},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, sds[2], 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &di_layers[2], NULL, NULL},
         };
-        pfn_vkUpdateDescriptorSets(device, 2, sw, 0, NULL);
+        pfn_vkUpdateDescriptorSets(device, 3, sw, 0, NULL);
 
-        /* Submit SurfaceFlinger client_target render pass -> triggers Liquid Glass GPU refraction */
-        VK_CHECK(pfn_vkResetCommandBuffer(cb0, 0));
-        VK_CHECK(pfn_vkBeginCommandBuffer(cb0, &begin_info));
         VkRenderingAttachmentInfo col_att = {
             .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
             .imageView = g_views[0],
@@ -1005,16 +1018,34 @@ int main(int argc, char **argv) {
             .colorAttachmentCount = 1,
             .pColorAttachments = &col_att,
         };
-        pfn_vkCmdBeginRendering(cb0, &ri);
-        pfn_vkCmdEndRendering(cb0);
-        VK_CHECK(pfn_vkEndCommandBuffer(cb0));
-
-        VK_CHECK(pfn_vkResetFences(device, 1, &fence));
         VkSubmitInfo g_sub = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb0};
-        VK_CHECK(pfn_vkQueueSubmit(q0, 1, &g_sub, fence));
-        VK_CHECK(pfn_vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ULL));
 
-        /* Read back refracted client_target */
+        /* Run Frame 1 AND Frame 2 (Frame 2 calls ZERO vkUpdateDescriptorSets — only vkCmdBindDescriptorSets!) */
+        for (int frame = 0; frame < 2; frame++) {
+            memcpy(gpx, base_comp, gbytes);
+            VK_CHECK(pfn_vkResetCommandBuffer(cb0, 0));
+            VK_CHECK(pfn_vkBeginCommandBuffer(cb0, &begin_info));
+            pfn_vkCmdCopyBufferToImage(cb0, gstage, g_imgs[0], VK_IMAGE_LAYOUT_GENERAL, 1, &gbic);
+            VkImageMemoryBarrier f_upb = {
+                VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, g_imgs[0], grange,
+            };
+            pfn_vkCmdPipelineBarrier(cb0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                     0, 0, NULL, 0, NULL, 1, &f_upb);
+            pfn_vkCmdBeginRendering(cb0, &ri);
+            for (int li = 0; li < 3; li++)
+                pfn_vkCmdBindDescriptorSets(cb0, VK_PIPELINE_BIND_POINT_GRAPHICS, spl, 0, 1, &sds[li], 0, NULL);
+            pfn_vkCmdEndRendering(cb0);
+            VK_CHECK(pfn_vkEndCommandBuffer(cb0));
+
+            VK_CHECK(pfn_vkResetFences(device, 1, &fence));
+            VK_CHECK(pfn_vkQueueSubmit(q0, 1, &g_sub, fence));
+            VK_CHECK(pfn_vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ULL));
+        }
+
+        /* Read back refracted client_target from Frame 2 (cached descriptor sets!) */
         VK_CHECK(pfn_vkResetCommandBuffer(cb0, 0));
         VK_CHECK(pfn_vkBeginCommandBuffer(cb0, &begin_info));
         VkImageMemoryBarrier grb = {
@@ -1031,7 +1062,7 @@ int main(int argc, char **argv) {
         VK_CHECK(pfn_vkQueueSubmit(q0, 1, &g_sub, fence));
         VK_CHECK(pfn_vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ULL));
 
-        int refr_taskbar = 0, refr_appmenu = 0, refr_cc = 0, fg_err = 0, outside_err = 0;
+        int refr_taskbar = 0, refr_appmenu = 0, refr_cc = 0, refr_cc_inner = 0, fg_err = 0, outside_err = 0;
         for (uint32_t y = 0; y < GH; y++) {
             for (uint32_t x = 0; x < GW; x++) {
                 uint32_t got = gpx[y * GW + x];
@@ -1042,17 +1073,19 @@ int main(int argc, char **argv) {
                 int in_tb = (x >= 80 && x < 560 && y >= 412 && y < 468);
                 int in_am = (x >= 36 && x < 288 && y >= 56 && y < 356);
                 int in_cc = (x >= 336 && x < 604 && y >= 56 && y < 356);
+                int in_cc_center = (x >= 400 && x < 540 && y >= 150 && y < 290);
                 int in_fg = (x >= 110 && x < 124 && y >= 430 && y < 448) ||
                             (x >= 122 && x < 144 && y >= 162 && y < 184) ||
                             (x >= 422 && x < 518 && y >= 106 && y < 120);
                 if (in_fg) {
                     if (diff > 3) fg_err++;
                 } else if (in_tb) {
-                    if (diff > 12) refr_taskbar++;
+                    if (diff > 20) refr_taskbar++;
                 } else if (in_am) {
-                    if (diff > 12) refr_appmenu++;
+                    if (diff > 14) refr_appmenu++;
                 } else if (in_cc) {
-                    if (diff > 12) refr_cc++;
+                    if (diff > 14) refr_cc++;
+                    if (in_cc_center && diff > 14) refr_cc_inner++;
                 } else if (x < 30 || (x >= 296 && x < 328) || x >= 610 || y < 48 || y >= 474) {
                     if (diff > 0) outside_err++;
                 }
@@ -1074,9 +1107,10 @@ int main(int argc, char **argv) {
         pfn_vkCmdPipelineBarrier(cb0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                                  0, 0, NULL, 0, NULL, 1, &g_upb);
         pfn_vkCmdBeginRendering(cb0, &ri);
+        for (int li = 0; li < 3; li++)
+            pfn_vkCmdBindDescriptorSets(cb0, VK_PIPELINE_BIND_POINT_GRAPHICS, spl, 0, 1, &sds[li], 0, NULL);
         pfn_vkCmdEndRendering(cb0);
         VK_CHECK(pfn_vkEndCommandBuffer(cb0));
-        pfn_vkUpdateDescriptorSets(device, 2, sw, 0, NULL);
         VK_CHECK(pfn_vkResetFences(device, 1, &fence));
         VK_CHECK(pfn_vkQueueSubmit(q0, 1, &g_sub, fence));
         VK_CHECK(pfn_vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ULL));
@@ -1094,9 +1128,9 @@ int main(int argc, char **argv) {
             if (gpx[i] != base_comp[i]) off_diff++;
         }
 
-        printf("LiquidGlass: taskbar_px=%d appmenu_px=%d controlcenter_px=%d fg_sharp_err=%d outside_err=%d toggle_off_diff=%d\n",
-               refr_taskbar, refr_appmenu, refr_cc, fg_err, outside_err, off_diff);
-        if (refr_taskbar < 500 || refr_appmenu < 2000 || refr_cc < 2000 ||
+        printf("LiquidGlass: taskbar_px=%d appmenu_px=%d controlcenter_px=%d cc_inner_px=%d fg_sharp_err=%d outside_err=%d toggle_off_diff=%d\n",
+               refr_taskbar, refr_appmenu, refr_cc, refr_cc_inner, fg_err, outside_err, off_diff);
+        if (refr_taskbar < 8000 || refr_appmenu < 6000 || refr_cc < 6000 || refr_cc_inner < 1000 ||
             fg_err != 0 || outside_err != 0 || off_diff != 0) {
             fprintf(stderr, "FAIL: Liquid Glass refraction verification failed!\n");
             return 1;
@@ -1104,10 +1138,11 @@ int main(int argc, char **argv) {
 
         unsetenv("FIDEBOOK_LIQUID_GLASS");
         unsetenv("FIDEBOOK_FORCE_COMPOSITOR");
+        pfn_vkDestroyPipelineLayout(device, spl, NULL);
         pfn_vkDestroyDescriptorPool(device, sdp, NULL);
         pfn_vkDestroyDescriptorSetLayout(device, sdsl, NULL);
         pfn_vkDestroySampler(device, samp, NULL);
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             pfn_vkDestroyImageView(device, g_views[i], NULL);
             pfn_vkDestroyImage(device, g_imgs[i], NULL);
             pfn_vkFreeMemory(device, g_mems[i], NULL);
@@ -1115,6 +1150,7 @@ int main(int argc, char **argv) {
         pfn_vkUnmapMemory(device, gstage_mem);
         pfn_vkDestroyBuffer(device, gstage, NULL);
         pfn_vkFreeMemory(device, gstage_mem, NULL);
+        free(raw_bg);
         free(base_comp);
         free(ov_launch);
         free(ov_sysui);

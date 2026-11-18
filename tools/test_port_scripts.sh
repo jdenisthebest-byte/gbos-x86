@@ -9,7 +9,9 @@ if [ "$1" != inner ]; then
   ROOT=$(cd "$(dirname "$0")/.." && pwd)
   [ -x "$ROOT/kernel/out/busybox" ] || { echo "kernel/out/busybox missing (sh tools/fetch_busybox.sh)"; exit 1; }
   Z=; [ "$(getenforce 2>/dev/null)" = Enforcing ] && Z=,z
-  OUT=$(docker run --rm -v "$ROOT":/host:ro$Z gbos-erofs /host/kernel/out/busybox sh /host/tools/test_port_scripts.sh inner 2>&1) || true
+  IMG=gbos-erofs
+  docker image inspect "$IMG" >/dev/null 2>&1 || IMG=gbos-kbuild:latest
+  OUT=$(docker run --rm --network none -v "$ROOT":/host:ro$Z "$IMG" /host/kernel/out/busybox sh /host/tools/test_port_scripts.sh inner 2>&1) || true
   echo "$OUT" | grep -v "requested image's platform"
   echo "$OUT" | grep -q '^PORT_SCRIPTS_PASS$'
   exit $?
@@ -28,12 +30,12 @@ expect() { # description pattern(in log) [file]
 reject() { if grep -qF -- "$2" ${3:-$LOGF}; then echo "FAIL $1 (unexpected: $2)"; FAIL=1; else echo "ok   $1"; fi; }
 
 # --- extract the real function from hook.sh (so the test follows the shipped code)
-sed -n '/^gbos_bind_patches() {/,/^}/p' $H/hook.sh > $T/fn.sh
-[ -s $T/fn.sh ] || { echo "FAIL gbos_bind_patches not found in hook.sh"; exit 1; }
+sed -n '/^fidebook_bind_patches() {/,/^}/p' $H/hook.sh > $T/fn.sh
+[ -s $T/fn.sh ] || { echo "FAIL fidebook_bind_patches not found in hook.sh"; exit 1; }
 . $T/fn.sh
 
-# --- fake Android root and gbos folder
-G=$T/gbos; mkdir -p $G/patched $T/new/system/lib64 $T/new/vendor/lib64
+# --- fake Android root and fidebook folder
+G=$T/fidebook; mkdir -p $G/patched $T/new/system/lib64 $T/new/vendor/lib64
 echo orig-sys-libz > $T/new/system/lib64/libz.so
 echo orig-ven-libz > $T/new/vendor/lib64/libz.so
 echo orig-km > $T/new/system/lib64/libkm_compat.so
@@ -44,42 +46,42 @@ S3=$(sha256sum $T/new/system/lib64/libkm_compat.so | cut -d' ' -f1)
 WRONG=0000000000000000000000000000000000000000000000000000000000000000
 mkman() { printf '# comment\nwatch vendor:x %s\napex lib64/libcrypto.so %s patched/c.so\n%s\n' "$WRONG" "$WRONG" "$*" > $G/patched/MANIFEST; }
 
-echo "== gbos_bind_patches"
+echo "== fidebook_bind_patches"
 mkman "early $T/new/system/lib64/libz.so $S1 patched/system.libz.so
 early $T/new/vendor/lib64/libz.so $S2 patched/vendor.libz.so
 bind $T/new/system/lib64/libkm_compat.so $S3 libkm_compat.so"
-reset; gbos_bind_patches
+reset; fidebook_bind_patches
 expect "all three bound" "PATCH-STATUS 3 applied, 0 not applied"
 expect "mount --bind called for libz" "--bind $G/patched/system.libz.so $T/new/system/lib64/libz.so" $MNT
 expect "mount --bind called for km_compat" "--bind $G/libkm_compat.so $T/new/system/lib64/libkm_compat.so" $MNT
 reject "apex/watch lines ignored" "libcrypto" $MNT
 
 mkman "early $T/new/system/lib64/libz.so $WRONG patched/system.libz.so"
-reset; gbos_bind_patches
+reset; fidebook_bind_patches
 expect "changed original is NOT patched" "NOT patched (original is $S1, patch was made for $WRONG: run tools/port_build.sh)"
 expect "status counts the failure" "PATCH-STATUS 0 applied, 1 not applied"
 [ ! -s $MNT ] && echo "ok   nothing mounted over a changed original" || { echo "FAIL mounted over a changed original"; FAIL=1; }
 
 mkman "early $T/new/system/lib64/libz.so $S1 patched/missing.so"
-reset; gbos_bind_patches
+reset; fidebook_bind_patches
 expect "missing patch file" "NOT patched (missing patched/missing.so)"
 
 mkman "early $T/new/system/lib64/gone.so $S1 patched/system.libz.so"
-reset; gbos_bind_patches
+reset; fidebook_bind_patches
 expect "target not in this build" "NOT patched (not in this Google build)"
 
 mkman "early /etc/hosts $S1 patched/system.libz.so"
-reset; gbos_bind_patches
+reset; fidebook_bind_patches
 expect "already bound by early_patch.sh" "/etc/hosts already patched (early_patch.sh)"
 expect "already bound counts as applied" "PATCH-STATUS 1 applied, 0 not applied"
 [ ! -s $MNT ] && echo "ok   no second mount over an already bound target" || { echo "FAIL double mount"; FAIL=1; }
 
 mkman "early $T/new/system/lib64/libz.so $S1 patched/system.libz.so"
-reset; MOUNT_RC=1 gbos_bind_patches
+reset; MOUNT_RC=1 fidebook_bind_patches
 expect "failed mount is reported" "NOT patched (bind mount failed)"
 
 rm $G/patched/MANIFEST
-reset; gbos_bind_patches
+reset; fidebook_bind_patches
 expect "no MANIFEST" "PATCH-STATUS patched/MANIFEST missing"
 
 echo "== early_patch.sh"
@@ -97,7 +99,7 @@ reject "early: ignores bind lines" "libkm_compat"
 expect "chroot still runs" "chroot /new /system/bin/dmctl a"
 [ "$(grep -c '^early: patched\|early: patched' $LOGF)" = 1 ] && echo "ok   bound once for two chroot calls" || { echo "FAIL early pass ran twice"; FAIL=1; }
 [ "$(grep -c -- '--bind' $MNT)" = 1 ] && echo "ok   one mount" || { echo "FAIL expected one mount"; cat $MNT; FAIL=1; }
-rm $G/patched/MANIFEST; GBOS_EARLY_DONE=; reset; chroot /new /system/bin/dmctl a
+rm $G/patched/MANIFEST; FIDEBOOK_EARLY_DONE=; reset; chroot /new /system/bin/dmctl a
 expect "no MANIFEST: boot continues" "chroot /new /system/bin/dmctl a"
 
 echo "== apex_patch.sh"
@@ -105,9 +107,9 @@ A=$T/apex; mkdir -p $A/com.a/lib64 $A/com.b/lib64 $A/com.c/lib64 "$A/com.a@1/lib
 echo apex-orig > $A/com.a/lib64/libcrypto.so; echo apex-orig > $A/com.b/lib64/libcrypto.so; echo other > $A/com.c/lib64/libcrypto.so
 echo apex-orig > "$A/com.a@1/lib64/libcrypto.so"
 AS=$(sha256sum $A/com.a/lib64/libcrypto.so | cut -d' ' -f1)
-mkdir -p $T/pi/gbos/patched; echo patched > $T/pi/gbos/patched/conscrypt.libcrypto.so
-printf 'apex lib64/libcrypto.so %s patched/conscrypt.libcrypto.so\nearly /x %s patched/x\n' $AS $WRONG > $T/pi/gbos/patched/MANIFEST
-sed "s#/postinstall/gbos#$T/pi/gbos#g; s#/apex/\*#$A/*#g" $H/apex_patch.sh > $T/apex_patch.sh
+mkdir -p $T/pi/fidebook/patched; echo patched > $T/pi/fidebook/patched/conscrypt.libcrypto.so
+printf 'apex lib64/libcrypto.so %s patched/conscrypt.libcrypto.so\nearly /x %s patched/x\n' $AS $WRONG > $T/pi/fidebook/patched/MANIFEST
+sed "s#/postinstall/fidebook#$T/pi/fidebook#g; s#/apex/\*#$A/*#g" $H/apex_patch.sh > $T/apex_patch.sh
 reset
 . $T/apex_patch.sh
 expect "APEX copy with the pinned hash is bound" "apex_patch: patched $A/com.a/lib64/libcrypto.so"
