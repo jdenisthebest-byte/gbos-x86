@@ -1,8 +1,11 @@
 /*
- * FideBookOS Hardware GPU Scroll Motion Blur for Android UI (App Menu, Settings, Control Center).
- * Runs entirely on the AMD Radeon GPU inside radv_QueueSignalReleaseImageANDROID with:
+ * FideBookOS 1.25 Hardware GPU Scroll Motion Blur & Producer Tagging for Android UI.
+ * Runs natively on the AMD Radeon GPU inside radv_QueueSignalReleaseImageANDROID with:
+ *   - Fork-safe dynamic /proc/self/cmdline resolution (handles Zygote <pre-initialized> transition)
  *   - 25-vector parallel shared-memory scroll velocity estimation (zero ghosting on stop frames)
- *   - 7-tap Gaussian shutter blur along detected scroll vector (preserving top bar & bottom dock)
+ *   - 9-tap Gaussian shutter blur along detected scroll vector (preserving top bar & bottom dock)
+ *   - Kernel amdgpu BO umd_metadata producer tagging so SurfaceFlinger's Liquid Glass engine
+ *     identifies NexusLauncher (Taskbar + App Menu) and SystemUI (Control Center) buffers
  *   - Live runtime toggle via Android property `persist.fidebook.motion_blur`:
  *       "ui" / "1" / "" (default): NexusLauncher (App Menu), Settings, SystemUI (Control Center)
  *       "all"                    : all hardware-accelerated Vulkan apps
@@ -15,14 +18,25 @@
 
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include "radv_cmd_buffer.h"
 #include "vk_common_entrypoints.h"
 #include "fidebook_mblur_spirv.h"
 
+#define FIDEBOOK_BO_META_MAGIC      0xF1DE61A5u
+#define FIDEBOOK_TAG_NONE           0u
+#define FIDEBOOK_TAG_LAUNCHER       1u
+#define FIDEBOOK_TAG_SYSUI          2u
+#define FIDEBOOK_TAG_CLIENT_TARGET  3u
+
 extern int __system_property_get(const char *name, char *value);
 void fidebook_mblur_device_finish(struct radv_device *device);
+void fidebook_glass_device_finish(struct radv_device *device);
+void fidebook_glass_on_image_destroy(struct radv_device *device, struct radv_image *image);
+void fidebook_glass_note_sampled_image(struct radv_device *device, struct radv_image *image);
 
 struct fidebook_mblur_ctx {
    simple_mtx_t mtx;
@@ -69,42 +83,90 @@ struct fidebook_mblur_ctx {
    bool hist_valid;
 };
 
-static int g_fidebook_proc_kind = -1; /* 0 = other, 1 = UI target (Launcher/Settings/SystemUI), 2 = compositor/skip */
-static pthread_once_t g_fidebook_proc_once = PTHREAD_ONCE_INIT;
+/*
+ * Dynamic fork-aware process classifier.
+ * Android apps fork from zygote64 and initialize Vulkan/HWUI while /proc/self/cmdline may still read
+ * "zygote64" or "<pre-initialized>" prior to Process.setArgV0(). Re-read /proc/self/cmdline whenever
+ * getpid() changes or until the process title settles to its final package/daemon name.
+ */
+static pthread_mutex_t g_fidebook_proc_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pid_t g_fidebook_proc_pid = -1;
+static bool g_fidebook_proc_settled = false;
+static int g_fidebook_proc_kind = 0;       /* 0 = other app, 1 = UI target, 2 = compositor (SurfaceFlinger) */
+static uint32_t g_fidebook_proc_tag = 0;   /* FIDEBOOK_TAG_LAUNCHER / FIDEBOOK_TAG_SYSUI */
 
-static void
-fidebook_detect_process(void)
+static int
+fidebook_get_proc_info(uint32_t *out_tag)
 {
-   const char *force_env = getenv("FIDEBOOK_FORCE_MBLUR");
-   if (force_env && strcmp(force_env, "1") == 0) {
-      g_fidebook_proc_kind = 1;
-      return;
+   const char *force_comp = getenv("FIDEBOOK_FORCE_COMPOSITOR");
+   if (force_comp && strcmp(force_comp, "1") == 0) {
+      if (out_tag) *out_tag = 0;
+      return 2;
    }
-   char cmd[256] = {0};
-   int fd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
-   if (fd >= 0) {
-      ssize_t n = read(fd, cmd, sizeof(cmd) - 1);
-      close(fd);
-      if (n > 0)
-         cmd[n] = '\0';
+   const char *force_mblur = getenv("FIDEBOOK_FORCE_MBLUR");
+   if (force_mblur && strcmp(force_mblur, "1") == 0) {
+      if (out_tag) *out_tag = 0;
+      return 1;
    }
-   if (strstr(cmd, "surfaceflinger") || strstr(cmd, "hwcomposer") || strstr(cmd, "bootanimation")) {
-      g_fidebook_proc_kind = 2;
-   } else if (strstr(cmd, "com.google.android.apps.nexuslauncher") ||
-              strstr(cmd, "com.android.launcher3") ||
-              strstr(cmd, "com.android.settings") ||
-              strstr(cmd, "com.android.systemui")) {
-      g_fidebook_proc_kind = 1;
-   } else {
+
+   pid_t cur_pid = getpid();
+   pthread_mutex_lock(&g_fidebook_proc_mtx);
+   if (cur_pid != g_fidebook_proc_pid) {
+      g_fidebook_proc_pid = cur_pid;
+      g_fidebook_proc_settled = false;
       g_fidebook_proc_kind = 0;
+      g_fidebook_proc_tag = 0;
    }
+   if (!g_fidebook_proc_settled) {
+      char cmd[256] = {0};
+      int fd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
+      if (fd >= 0) {
+         ssize_t n = read(fd, cmd, sizeof(cmd) - 1);
+         close(fd);
+         if (n > 0)
+            cmd[n] = '\0';
+      }
+      if (cmd[0] != '\0' &&
+          strstr(cmd, "<pre-initialized>") == NULL &&
+          strncmp(cmd, "zygote", 6) != 0 &&
+          strncmp(cmd, "usap", 4) != 0) {
+         if (strstr(cmd, "surfaceflinger")) {
+            g_fidebook_proc_kind = 2;
+            g_fidebook_proc_tag = 0;
+         } else if (strstr(cmd, "hwcomposer") || strstr(cmd, "bootanimation")) {
+            g_fidebook_proc_kind = 3; /* skip both mblur and compositor glass */
+            g_fidebook_proc_tag = 0;
+         } else if (strstr(cmd, "com.google.android.apps.nexuslauncher") ||
+                    strstr(cmd, "com.android.launcher3")) {
+            g_fidebook_proc_kind = 1;
+            g_fidebook_proc_tag = FIDEBOOK_TAG_LAUNCHER;
+         } else if (strstr(cmd, "com.android.systemui")) {
+            g_fidebook_proc_kind = 1;
+            g_fidebook_proc_tag = FIDEBOOK_TAG_SYSUI;
+         } else if (strstr(cmd, "com.android.settings") ||
+                    strstr(cmd, "org.fidebookos.")) {
+            g_fidebook_proc_kind = 1;
+            g_fidebook_proc_tag = 0;
+         } else {
+            g_fidebook_proc_kind = 0;
+            g_fidebook_proc_tag = 0;
+         }
+         g_fidebook_proc_settled = true;
+      }
+   }
+   int k = g_fidebook_proc_kind;
+   uint32_t t = g_fidebook_proc_tag;
+   pthread_mutex_unlock(&g_fidebook_proc_mtx);
+   if (out_tag)
+      *out_tag = t;
+   return k;
 }
 
 static bool
-fidebook_mblur_enabled_for_process(void)
+fidebook_mblur_enabled_for_process(uint32_t *out_tag)
 {
-   pthread_once(&g_fidebook_proc_once, fidebook_detect_process);
-   if (g_fidebook_proc_kind == 2)
+   int kind = fidebook_get_proc_info(out_tag);
+   if (kind >= 2)
       return false;
    const char *force_env = getenv("FIDEBOOK_FORCE_MBLUR");
    if (force_env && strcmp(force_env, "1") == 0)
@@ -116,7 +178,26 @@ fidebook_mblur_enabled_for_process(void)
       return false;
    if (strcmp(prop, "all") == 0)
       return true;
-   return g_fidebook_proc_kind == 1;
+   return kind == 1;
+}
+
+static void
+fidebook_stamp_producer_bo(struct radv_device *device, struct radv_image *image, uint32_t tag)
+{
+   if (!device || !image || !tag || image->fidebook_tag == tag)
+      return;
+   struct radeon_winsys_bo *bo = image->bindings[0].bo;
+   if (!bo || !device->ws || !device->ws->buffer_get_metadata || !device->ws->buffer_set_metadata)
+      return;
+   struct radeon_bo_metadata md;
+   memset(&md, 0, sizeof(md));
+   device->ws->buffer_get_metadata(device->ws, bo, &md);
+   md.metadata[56] = FIDEBOOK_BO_META_MAGIC;
+   md.metadata[57] = tag;
+   if (md.size_metadata < 232)
+      md.size_metadata = 232;
+   device->ws->buffer_set_metadata(device->ws, bo, &md);
+   image->fidebook_tag = tag;
 }
 
 static uint64_t
@@ -141,80 +222,6 @@ fidebook_find_mem_type(struct radv_device *device, uint32_t type_bits, VkMemoryP
          return i;
    }
    return 0;
-}
-
-static void
-fidebook_mblur_free_images(struct radv_device *device, struct fidebook_mblur_ctx *ctx)
-{
-   VkDevice dev_h = radv_device_to_handle(device);
-   const struct vk_device_dispatch_table *dt = &device->vk.dispatch_table;
-
-   if (ctx->fence_submitted[0] && ctx->fence[0])
-      dt->WaitForFences(dev_h, 1, &ctx->fence[0], VK_TRUE, 1000000000ULL);
-   if (ctx->fence_submitted[1] && ctx->fence[1])
-      dt->WaitForFences(dev_h, 1, &ctx->fence[1], VK_TRUE, 1000000000ULL);
-   ctx->fence_submitted[0] = ctx->fence_submitted[1] = false;
-
-   if (ctx->cur_view) { dt->DestroyImageView(dev_h, ctx->cur_view, NULL); ctx->cur_view = VK_NULL_HANDLE; }
-   if (ctx->hist_view) { dt->DestroyImageView(dev_h, ctx->hist_view, NULL); ctx->hist_view = VK_NULL_HANDLE; }
-   if (ctx->out_view) { dt->DestroyImageView(dev_h, ctx->out_view, NULL); ctx->out_view = VK_NULL_HANDLE; }
-
-   if (ctx->cur_img) { dt->DestroyImage(dev_h, ctx->cur_img, NULL); ctx->cur_img = VK_NULL_HANDLE; }
-   if (ctx->hist_img) { dt->DestroyImage(dev_h, ctx->hist_img, NULL); ctx->hist_img = VK_NULL_HANDLE; }
-   if (ctx->out_img) { dt->DestroyImage(dev_h, ctx->out_img, NULL); ctx->out_img = VK_NULL_HANDLE; }
-
-   if (ctx->cur_mem) { dt->FreeMemory(dev_h, ctx->cur_mem, NULL); ctx->cur_mem = VK_NULL_HANDLE; }
-   if (ctx->hist_mem) { dt->FreeMemory(dev_h, ctx->hist_mem, NULL); ctx->hist_mem = VK_NULL_HANDLE; }
-   if (ctx->out_mem) { dt->FreeMemory(dev_h, ctx->out_mem, NULL); ctx->out_mem = VK_NULL_HANDLE; }
-
-   ctx->width = ctx->height = 0;
-   ctx->hist_valid = false;
-}
-
-void
-fidebook_mblur_device_finish(struct radv_device *device)
-{
-   struct fidebook_mblur_ctx *ctx = (struct fidebook_mblur_ctx *)device->fidebook_mblur;
-   if (!ctx)
-      return;
-   device->fidebook_mblur = NULL;
-
-   VkDevice dev_h = radv_device_to_handle(device);
-   const struct vk_device_dispatch_table *dt = &device->vk.dispatch_table;
-
-   fidebook_mblur_free_images(device, ctx);
-
-   for (int i = 0; i < 2; i++) {
-      if (ctx->fence[i])
-         dt->DestroyFence(dev_h, ctx->fence[i], NULL);
-   }
-   if (ctx->cmd_pool)
-      dt->DestroyCommandPool(dev_h, ctx->cmd_pool, NULL);
-   if (ctx->vel_buf)
-      dt->DestroyBuffer(dev_h, ctx->vel_buf, NULL);
-   if (ctx->vel_mem)
-      dt->FreeMemory(dev_h, ctx->vel_mem, NULL);
-   if (ctx->desc_pool)
-      dt->DestroyDescriptorPool(dev_h, ctx->desc_pool, NULL);
-   if (ctx->est_pipe)
-      dt->DestroyPipeline(dev_h, ctx->est_pipe, NULL);
-   if (ctx->blur_pipe)
-      dt->DestroyPipeline(dev_h, ctx->blur_pipe, NULL);
-   if (ctx->est_sm)
-      dt->DestroyShaderModule(dev_h, ctx->est_sm, NULL);
-   if (ctx->blur_sm)
-      dt->DestroyShaderModule(dev_h, ctx->blur_sm, NULL);
-   if (ctx->est_pl)
-      dt->DestroyPipelineLayout(dev_h, ctx->est_pl, NULL);
-   if (ctx->blur_pl)
-      dt->DestroyPipelineLayout(dev_h, ctx->blur_pl, NULL);
-   if (ctx->est_dsl)
-      dt->DestroyDescriptorSetLayout(dev_h, ctx->est_dsl, NULL);
-   if (ctx->blur_dsl)
-      dt->DestroyDescriptorSetLayout(dev_h, ctx->blur_dsl, NULL);
-
-   simple_mtx_destroy(&ctx->mtx);
-   free(ctx);
 }
 
 static VkResult
@@ -264,6 +271,82 @@ fidebook_alloc_scratch_image(struct radv_device *device, uint32_t w, uint32_t h,
       .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
    };
    return dt->CreateImageView(dev_h, &ivci, NULL, out_view);
+}
+
+static void
+fidebook_mblur_free_images(struct radv_device *device, struct fidebook_mblur_ctx *ctx)
+{
+   VkDevice dev_h = radv_device_to_handle(device);
+   const struct vk_device_dispatch_table *dt = &device->vk.dispatch_table;
+
+   if (ctx->fence_submitted[0] && ctx->fence[0])
+      dt->WaitForFences(dev_h, 1, &ctx->fence[0], VK_TRUE, 1000000000ULL);
+   if (ctx->fence_submitted[1] && ctx->fence[1])
+      dt->WaitForFences(dev_h, 1, &ctx->fence[1], VK_TRUE, 1000000000ULL);
+   ctx->fence_submitted[0] = ctx->fence_submitted[1] = false;
+
+   if (ctx->cur_view) { dt->DestroyImageView(dev_h, ctx->cur_view, NULL); ctx->cur_view = VK_NULL_HANDLE; }
+   if (ctx->hist_view) { dt->DestroyImageView(dev_h, ctx->hist_view, NULL); ctx->hist_view = VK_NULL_HANDLE; }
+   if (ctx->out_view) { dt->DestroyImageView(dev_h, ctx->out_view, NULL); ctx->out_view = VK_NULL_HANDLE; }
+
+   if (ctx->cur_img) { dt->DestroyImage(dev_h, ctx->cur_img, NULL); ctx->cur_img = VK_NULL_HANDLE; }
+   if (ctx->hist_img) { dt->DestroyImage(dev_h, ctx->hist_img, NULL); ctx->hist_img = VK_NULL_HANDLE; }
+   if (ctx->out_img) { dt->DestroyImage(dev_h, ctx->out_img, NULL); ctx->out_img = VK_NULL_HANDLE; }
+
+   if (ctx->cur_mem) { dt->FreeMemory(dev_h, ctx->cur_mem, NULL); ctx->cur_mem = VK_NULL_HANDLE; }
+   if (ctx->hist_mem) { dt->FreeMemory(dev_h, ctx->hist_mem, NULL); ctx->hist_mem = VK_NULL_HANDLE; }
+   if (ctx->out_mem) { dt->FreeMemory(dev_h, ctx->out_mem, NULL); ctx->out_mem = VK_NULL_HANDLE; }
+
+   ctx->width = ctx->height = 0;
+   ctx->hist_valid = false;
+}
+
+void
+fidebook_mblur_device_finish(struct radv_device *device)
+{
+   fidebook_glass_device_finish(device);
+
+   struct fidebook_mblur_ctx *ctx = (struct fidebook_mblur_ctx *)device->fidebook_mblur;
+   if (!ctx)
+      return;
+   device->fidebook_mblur = NULL;
+
+   VkDevice dev_h = radv_device_to_handle(device);
+   const struct vk_device_dispatch_table *dt = &device->vk.dispatch_table;
+
+   fidebook_mblur_free_images(device, ctx);
+
+   for (int i = 0; i < 2; i++) {
+      if (ctx->fence[i])
+         dt->DestroyFence(dev_h, ctx->fence[i], NULL);
+   }
+   if (ctx->cmd_pool)
+      dt->DestroyCommandPool(dev_h, ctx->cmd_pool, NULL);
+   if (ctx->vel_buf)
+      dt->DestroyBuffer(dev_h, ctx->vel_buf, NULL);
+   if (ctx->vel_mem)
+      dt->FreeMemory(dev_h, ctx->vel_mem, NULL);
+   if (ctx->desc_pool)
+      dt->DestroyDescriptorPool(dev_h, ctx->desc_pool, NULL);
+   if (ctx->est_pipe)
+      dt->DestroyPipeline(dev_h, ctx->est_pipe, NULL);
+   if (ctx->blur_pipe)
+      dt->DestroyPipeline(dev_h, ctx->blur_pipe, NULL);
+   if (ctx->est_sm)
+      dt->DestroyShaderModule(dev_h, ctx->est_sm, NULL);
+   if (ctx->blur_sm)
+      dt->DestroyShaderModule(dev_h, ctx->blur_sm, NULL);
+   if (ctx->est_pl)
+      dt->DestroyPipelineLayout(dev_h, ctx->est_pl, NULL);
+   if (ctx->blur_pl)
+      dt->DestroyPipelineLayout(dev_h, ctx->blur_pl, NULL);
+   if (ctx->est_dsl)
+      dt->DestroyDescriptorSetLayout(dev_h, ctx->est_dsl, NULL);
+   if (ctx->blur_dsl)
+      dt->DestroyDescriptorSetLayout(dev_h, ctx->blur_dsl, NULL);
+
+   simple_mtx_destroy(&ctx->mtx);
+   free(ctx);
 }
 
 static bool
@@ -482,14 +565,22 @@ radv_QueueSignalReleaseImageANDROID(VkQueue _queue, uint32_t waitSemaphoreCount,
    VK_FROM_HANDLE(radv_image, image, _image);
    struct radv_device *device = radv_queue_device(queue);
 
-   if (waitSemaphoreCount == 0 ||
+   uint32_t prod_tag = 0;
+   bool mblur_on = fidebook_mblur_enabled_for_process(&prod_tag);
+
+   /* Always stamp NexusLauncher / SystemUI swapchain BOs so SurfaceFlinger Liquid Glass works
+    * even when motion blur is toggled off or when the taskbar buffer height < 256 px. */
+   if (image && prod_tag != 0)
+      fidebook_stamp_producer_bo(device, image, prod_tag);
+
+   if (!mblur_on ||
+       waitSemaphoreCount == 0 ||
        !image ||
        queue->state.qf != RADV_QUEUE_GENERAL ||
        (image->vk.format != VK_FORMAT_R8G8B8A8_UNORM && image->vk.format != VK_FORMAT_B8G8R8A8_UNORM) ||
        image->vk.samples != VK_SAMPLE_COUNT_1_BIT ||
        image->vk.extent.width < 256 || image->vk.extent.height < 256 ||
-       image->vk.extent.width > 4096 || image->vk.extent.height > 4096 ||
-       !fidebook_mblur_enabled_for_process()) {
+       image->vk.extent.width > 4096 || image->vk.extent.height > 4096) {
       return vk_common_QueueSignalReleaseImageANDROID(_queue, waitSemaphoreCount, pWaitSemaphores, _image, pNativeFenceFd);
    }
 
@@ -511,15 +602,24 @@ radv_QueueSignalReleaseImageANDROID(VkQueue _queue, uint32_t waitSemaphoreCount,
       return vk_common_QueueSignalReleaseImageANDROID(_queue, waitSemaphoreCount, pWaitSemaphores, _image, pNativeFenceFd);
    }
 
-   /* Ensure queue->anb_semaphore exists by calling vk_common on empty? No: create if NULL via QueueSignal helper.
-    * Check queue->vk.anb_semaphore; if not yet created on the very first frame, let vk_common initialize it! */
-   if (queue->vk.anb_semaphore == VK_NULL_HANDLE) {
-      simple_mtx_unlock(&ctx->mtx);
-      return vk_common_QueueSignalReleaseImageANDROID(_queue, waitSemaphoreCount, pWaitSemaphores, _image, pNativeFenceFd);
-   }
-
    VkDevice dev_h = radv_device_to_handle(device);
    const struct vk_device_dispatch_table *dt = &device->vk.dispatch_table;
+
+   if (queue->vk.anb_semaphore == VK_NULL_HANDLE) {
+      const VkExportSemaphoreCreateInfo exp_info = {
+         .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
+         .handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+      };
+      const VkSemaphoreCreateInfo sem_ci = {
+         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+         .pNext = &exp_info,
+      };
+      if (dt->CreateSemaphore(dev_h, &sem_ci, NULL, &queue->vk.anb_semaphore) != VK_SUCCESS) {
+         simple_mtx_unlock(&ctx->mtx);
+         return vk_common_QueueSignalReleaseImageANDROID(_queue, waitSemaphoreCount, pWaitSemaphores, _image, pNativeFenceFd);
+      }
+   }
+
    uint32_t slot = ctx->seq & 1;
 
    if (ctx->fence_submitted[slot]) {
@@ -529,7 +629,7 @@ radv_QueueSignalReleaseImageANDROID(VkQueue _queue, uint32_t waitSemaphoreCount,
    }
 
    uint64_t now = fidebook_now_ns();
-   bool active_scroll_window = ctx->hist_valid && (now - ctx->last_ns) <= 45000000ULL;
+   bool active_scroll_window = ctx->hist_valid && (now - ctx->last_ns) <= 95000000ULL;
    ctx->last_ns = now;
    ctx->seq++;
 
@@ -549,7 +649,6 @@ radv_QueueSignalReleaseImageANDROID(VkQueue _queue, uint32_t waitSemaphoreCount,
    };
 
    if (!active_scroll_window) {
-      /* Prime history image without altering current frame */
       VkImageMemoryBarrier b_pre[2] = {
          {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
           VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
@@ -578,8 +677,6 @@ radv_QueueSignalReleaseImageANDROID(VkQueue _queue, uint32_t waitSemaphoreCount,
                              0, 0, NULL, 0, NULL, 2, b_post);
       ctx->hist_valid = true;
    } else {
-      /* Active rapid frame cadence: Copy _image -> cur_img, estimate scroll velocity vs hist_img,
-       * update hist_img = cur_img, apply 7-tap shutter blur -> out_img -> _image */
       VkImageMemoryBarrier b1[2] = {
          {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
           VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
@@ -697,6 +794,8 @@ radv_QueueSignalReleaseImageANDROID(VkQueue _queue, uint32_t waitSemaphoreCount,
    };
    return dt->GetSemaphoreFdKHR(dev_h, &get_fd, pNativeFenceFd);
 }
+
+#include "fidebook_liquid_glass.h"
 
 #endif /* DETECT_OS_ANDROID */
 #endif /* FIDEBOOK_MBLUR_H */

@@ -432,6 +432,32 @@ if [ -d "$G/branding/overlays" ] && [ -d /new/product/overlay ]; then
   fi
 fi
 
+# Inject FideBookVisualSettings.apk into /system/app so Android Settings (TileUtils IA_SETTINGS)
+# surfaces "Liquid Glass & Motion" natively in Settings -> Display & touch and Settings Homepage
+if [ -f "$G/branding/app/FideBookVisualSettings.apk" ] && [ -d /new/system/app ]; then
+  mkdir -p /tmp/sysapp
+  if mount --bind /new/system/app /tmp/sysapp \
+     && { mount -t tmpfs -o mode=0755,context=u:object_r:system_file:s0 tmpfs /new/system/app 2>/dev/null \
+          || mount -t tmpfs -o mode=0755 tmpfs /new/system/app; }; then
+    for _sa in /tmp/sysapp/*; do
+      [ -e "$_sa" ] || continue
+      _san=${_sa##*/}
+      if [ -d "$_sa" ]; then
+        mkdir -p "/new/system/app/$_san" && mount --bind "$_sa" "/new/system/app/$_san"
+      else
+        touch "/new/system/app/$_san" && mount --bind "$_sa" "/new/system/app/$_san"
+      fi
+    done
+    mkdir -p -m 0755 /new/system/app/FideBookVisualSettings
+    if cp "$G/branding/app/FideBookVisualSettings.apk" /new/system/app/FideBookVisualSettings/FideBookVisualSettings.apk \
+       && chmod 0644 /new/system/app/FideBookVisualSettings/FideBookVisualSettings.apk; then
+      log "hook: FideBookVisualSettings.apk active in /system/app (Liquid Glass & Motion Settings entry)"
+    fi
+  else
+    log "hook: /system/app tmpfs mount FAILED"
+  fi
+fi
+
 # Fake ChromeOS boot disk for the boot HAL: misc + vbmeta_a/vbmeta_b with cgpt slot attributes.
 if [ -f $G/bootdisk.img ]; then
   losetup -P /dev/loop6 $G/bootdisk.img; sleep 1; mdev -s
@@ -532,8 +558,8 @@ if mount --bind /fidebook /new/postinstall; then
 
   WALLRC=
   if [ -f "$G/branding/wallpaper.jpg" ]; then
-    WALLRC="    mkdir /data/local 0751 root root
-    mkdir /data/local/tmp 0771 shell shell
+    WALLRC="    mkdir /data/local 0777 root root encryption=None
+    mkdir /data/local/tmp 01777 shell shell encryption=None
     copy /postinstall/fidebook/branding/wallpaper.jpg /data/local/tmp/fidebook_wallpaper.jpg
     chmod 0644 /data/local/tmp/fidebook_wallpaper.jpg"
   fi
@@ -595,14 +621,14 @@ service fidebook_crashlog /system/bin/logcat -b crash -v threadtime -f /postinst
     seclabel u:r:shell:s0
 
 # Debug sync + backchannel loop (DEBUG_TELEMETRY=1 only)
-service fidebook_sync /system/bin/sh -c "while true; do sleep 5; [ -f /data/local/tmp/fidebook_oobe/apply.trigger ] && sh /postinstall/fidebook/oobe_apply.sh; if [ -f /postinstall/fidebook/run.sh ]; then sh /postinstall/fidebook/run.sh > /postinstall/fidebook/run.log 2>&1; rm -f /postinstall/fidebook/run.sh; fi; sync; done"
+service fidebook_sync /system/bin/sh -c "while true; do sleep 1; [ -f /data/local/tmp/fidebook_oobe/fx.trigger ] && sh /postinstall/fidebook/oobe_apply.sh --fx; [ -f /data/local/tmp/fidebook_oobe/apply.trigger ] && sh /postinstall/fidebook/oobe_apply.sh; if [ -f /postinstall/fidebook/run.sh ]; then sh /postinstall/fidebook/run.sh > /postinstall/fidebook/run.log 2>&1; rm -f /postinstall/fidebook/run.sh; fi; sync; done"
     user root
     group root
     seclabel u:r:shell:s0
     disabled
 
-# Lightweight stable-release backchannel & post-OOBE settings applier (no global sync every 5s)
-service fidebook_backchannel /system/bin/sh -c "while true; do sleep 5; [ -f /data/local/tmp/fidebook_oobe/apply.trigger ] && sh /postinstall/fidebook/oobe_apply.sh; if [ -f /postinstall/fidebook/run.sh ]; then sh /postinstall/fidebook/run.sh > /postinstall/fidebook/run.log 2>&1; rm -f /postinstall/fidebook/run.sh; sync; fi; done"
+# Lightweight 1.25 backchannel & live Settings Liquid Glass / Motion Blur applier
+service fidebook_backchannel /system/bin/sh -c "while true; do sleep 1; [ -f /data/local/tmp/fidebook_oobe/fx.trigger ] && sh /postinstall/fidebook/oobe_apply.sh --fx; [ -f /data/local/tmp/fidebook_oobe/apply.trigger ] && sh /postinstall/fidebook/oobe_apply.sh; if [ -f /postinstall/fidebook/run.sh ]; then sh /postinstall/fidebook/run.sh > /postinstall/fidebook/run.log 2>&1; rm -f /postinstall/fidebook/run.sh; sync; fi; done"
     user root
     group root
     seclabel u:r:shell:s0
@@ -638,9 +664,11 @@ on property:sys.fidebook_dri_fixed=1
     restart vendor.drm-widevine-hal
 
 on post-fs-data
-    mkdir /data/local 0751 root root
-    mkdir /data/local/tmp 0771 shell shell
-    mkdir /data/local/tmp/fidebook_oobe 0777 shell shell
+    mkdir /data/local 0777 root root encryption=None
+    mkdir /data/local/tmp 01777 shell shell encryption=None
+    mkdir /data/local/tmp/fidebook_oobe 0777 shell shell encryption=None
+    chmod 0777 /data/local
+    chmod 01777 /data/local/tmp
     chmod 0777 /data/local/tmp/fidebook_oobe
 $WALLRC
 $IDCRC
@@ -897,15 +925,40 @@ if [ "$DENSITY" = "auto" ] || [ -z "$DENSITY" ]; then
 fi
 case "$DENSITY" in ''|*[!0-9]*) DENSITY=;; esac
 
-# --- FideBookOS multi-partition build.prop identity & GPU rendering overrides ---
-# Rewrite system, product, system_ext, and vendor build.prop files so the OS identifies everywhere as
-# FideBook / FideBookOS 1.0 Stable (eliminating "ASUS Googlebook 14") while NEVER altering any
-# ro.*.build.fingerprint line (preserving Google Play / GMS certification).
+# --- FideBookOS 1.25 multi-partition build.prop identity, ARM64 native bridge & GPU overrides ---
+# 1. Select ARM64 mobile app native bridge: Google's stock /system/build.prop hardcodes Intel-only
+#    `libhoudini.so` (which executes 4 GenuineIntel CPUID checks + AVX-512 instructions and aborts
+#    every ARM64 mobile app on AMD Ryzen and non-AVX-512 CPUs). Switch cleanly to Google's built-in
+#    vendor-neutral `libndk_translation.so` (Berberis 16.0.0) whenever host CPU lacks GenuineIntel+avx512f.
+fidebook_select_native_bridge() {
+  _ci=${CPUINFO:-/proc/cpuinfo}
+  case "${NATIVE_BRIDGE:-auto}" in
+    ndk_translation|berberis) echo "libndk_translation.so"; return 0 ;;
+    houdini)                  echo "libhoudini.so"; return 0 ;;
+  esac
+  if grep -q 'GenuineIntel' "$_ci" 2>/dev/null && grep -qw 'avx512f' "$_ci" 2>/dev/null; then
+    echo "libhoudini.so"
+  else
+    echo "libndk_translation.so"
+  fi
+}
+FIDEBOOK_BRIDGE_SO=$(fidebook_select_native_bridge)
+if [ "$FIDEBOOK_BRIDGE_SO" = "libndk_translation.so" ] \
+   && [ -d "${NEWROOT:-/new}/system/lib64/berberis/arm64" ] \
+   && [ -d "${NEWROOT:-/new}/system/lib64/arm64" ] \
+   && [ "${PROP_NOBIND:-0}" != 1 ]; then
+  mount --bind "${NEWROOT:-/new}/system/lib64/berberis/arm64" "${NEWROOT:-/new}/system/lib64/arm64" 2>/dev/null \
+    && log "hook: bound /system/lib64/berberis/arm64 -> /system/lib64/arm64 (libndk_translation ARM64 mobile apps active)"
+fi
+
+# 2. Rewrite system, product, system_ext, and vendor build.prop files so the OS identifies everywhere as
+#    FideBook / FideBookOS 1.25 while NEVER altering any ro.*.build.fingerprint line (preserving GMS).
 fidebook_rewrite_partition_prop() { # $1=src_prop $2=tmp_prop $3=part_prefix ("system"|"product"|"system_ext")
   [ -f "$1" ] || return 0
   _pp="$3"
+  _nb=$(fidebook_select_native_bridge)
   _pdrop="^ro\\.product\\.${_pp}\\.(brand|manufacturer|model|marketname|device|name)=|^ro\\.build\\.display\\.id="
-  [ "$_pp" = "system" ] && _pdrop="$_pdrop|^ro\\.fidebook\\.version=|^persist\\.fidebook\\.motion_blur=|^ro\\.surface_flinger\\.enable_layer_caching=|^bluetooth\\.device\\.default_name=|^ro\\.config\\.wallpaper="
+  [ "$_pp" = "system" ] && _pdrop="$_pdrop|^ro\\.fidebook\\.version=|^persist\\.fidebook\\.(motion_blur|liquid_glass|liquid_glass_level)=|^ro\\.dalvik\\.vm\\.native\\.bridge=|^ro\\.enable\\.native\\.bridge\\.exec(64)?=|^ro\\.surface_flinger\\.enable_layer_caching=|^bluetooth\\.device\\.default_name=|^ro\\.config\\.wallpaper="
   {
     grep -v -E "$_pdrop" "$1"
     echo "ro.product.${_pp}.brand=FideBook"
@@ -915,10 +968,15 @@ fidebook_rewrite_partition_prop() { # $1=src_prop $2=tmp_prop $3=part_prefix ("s
     echo "ro.product.${_pp}.device=fidebook"
     echo "ro.product.${_pp}.name=fidebookos"
     if [ "$_pp" = "system" ] || [ "$_pp" = "product" ]; then
-      echo "ro.build.display.id=FideBookOS 1.0 Stable"
+      echo "ro.build.display.id=FideBookOS 1.25"
     fi
     if [ "$_pp" = "system" ]; then
-      echo "ro.fidebook.version=1.0-stable"
+      echo "ro.fidebook.version=1.25"
+      echo "ro.dalvik.vm.native.bridge=$_nb"
+      echo "ro.enable.native.bridge.exec=1"
+      echo "ro.enable.native.bridge.exec64=1"
+      echo "persist.fidebook.liquid_glass=${LIQUID_GLASS:-1}"
+      echo "persist.fidebook.liquid_glass_level=${LIQUID_GLASS_LEVEL:-2}"
       echo "persist.fidebook.motion_blur=${MOTION_BLUR:-ui}"
       echo "ro.surface_flinger.enable_layer_caching=true"
       echo "bluetooth.device.default_name=$DEV_NAME"
@@ -929,7 +987,7 @@ fidebook_rewrite_partition_prop() { # $1=src_prop $2=tmp_prop $3=part_prefix ("s
   } > "$2"
   chmod 0644 "$2" 2>/dev/null || true
   if [ "${PROP_NOBIND:-0}" != 1 ]; then
-    mount --bind "$2" "$1" && log "hook: $_pp build.prop branded (model=$DEV_NAME)"
+    mount --bind "$2" "$1" && log "hook: $_pp build.prop branded (model=$DEV_NAME, ver=1.25, bridge=$_nb)"
   fi
 }
 

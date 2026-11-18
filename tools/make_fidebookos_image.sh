@@ -1,5 +1,5 @@
 #!/bin/sh
-# make_fidebookos_image.sh: build a flashable FideBookOS 1.0 Stable USB or persistent image (100% offline).
+# make_fidebookos_image.sh: build a flashable FideBookOS 1.25 USB or persistent image (100% offline).
 #
 # Supported modes:
 #   standard: ~6.4 GiB GPT image (live USB + graphical installer, MODE=ask)
@@ -61,9 +61,9 @@ P=$ROOT/lapis/parts
 if [ -n "$CUSTOM_NAME" ]; then
   NAME="$CUSTOM_NAME"
 elif [ "$BUILD_TYPE" = "looper" ]; then
-  NAME="FideBookOS-1.0-Stable-looper-$(date +%Y%m%d)"
+  NAME="FideBookOS-1.25-looper-$(date +%Y%m%d)"
 else
-  NAME="FideBookOS-1.0-Stable"
+  NAME="FideBookOS-1.25"
 fi
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
@@ -127,19 +127,19 @@ cp "$ROOT/kernel/out/busybox" "$STAGE/fidebook/busybox"
 
 if [ "$BUILD_TYPE" = "looper" ]; then
   cat > "$STAGE/fidebook/README.txt" <<EOF
-FideBookOS 1.0 Stable: Persistent desktop image (looper mode).
+FideBookOS 1.25: Persistent desktop image (looper mode).
 Pre-configured with persistent ext4 /metadata and /data (${DATA_GB} GB sparse userdata partition).
 Boots directly into FideBookOS (MODE=boot).
 Settings: fidebook/fidebook.cfg. Logs: fidebook/logs/boot-N/.
 EOF
 else
   cat > "$STAGE/fidebook/README.txt" <<'EOF'
-FideBookOS 1.0 Stable: Desktop Android OS for x86_64 laptops (AMD Ryzen Radeon & Intel 6th Gen+).
+FideBookOS 1.25: Desktop Android OS for x86_64 laptops (AMD Ryzen Radeon & Intel 6th Gen+).
 Boot this USB from your UEFI Boot Menu (F12 / Esc / F2) to launch the FideBookOS Graphical Menu:
   1) Try FideBookOS Live (runs from USB, touches nothing on your SSD)
   2) Install or Update FideBookOS on Internal SSD (graphical installer: Dual-Boot or Erase Disk)
   3) Boot Installed FideBookOS from Internal SSD
-Settings: fidebook/fidebook.cfg (MODE, DEVICE_MODEL, MOTION_BLUR, DENSITY, RESOLUTION ...).
+Settings: fidebook/fidebook.cfg (MODE, DEVICE_MODEL, LIQUID_GLASS, MOTION_BLUR, DENSITY, RESOLUTION ...).
 EOF
 fi
 du -sh "$STAGE/fidebook/fidebook/super.img" "$STAGE/fidebook"
@@ -199,6 +199,7 @@ else
   truncate -s ${SYS_MB}M "$WORKP/p2.fat"
   mkfs.fat -F 32 -n FIDEBOOK "$WORKP/p2.fat" >/dev/null
   mcopy -s -i "$WORKP/p2.fat" "$STAGE/fidebook/"* ::/
+  rm -rf "$STAGE"
 
   rm -f "$IMG"
   truncate -s $(( (EFI_MB + SYS_MB + 2) * 1048576 )) "$IMG"

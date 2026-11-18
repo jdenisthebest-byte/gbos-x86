@@ -101,7 +101,7 @@ dmesg -n 1 2>/dev/null || true
 chvt 1 2>/dev/null
 [ "$USE_GUI" = 1 ] || clear > $TTY 2>/dev/null
 say "=============================================================="
-say " FideBookOS 1.0 Stable Installer"
+say " FideBookOS 1.25 Installer"
 say "=============================================================="
 
 # Refresh input event nodes for graphical mouse/touchpad/keyboard navigation
@@ -658,7 +658,7 @@ log "install: complete"; sync
 
 if [ "$USE_GUI" = 1 ]; then
   REPLY=$("$GUI" menu 1 30 "FideBookOS Installed Successfully!" "Remove the USB installer drive before rebooting" \
-    "Reboot into FideBookOS Now|Restart your laptop and launch FideBookOS 1.0 Stable" \
+    "Reboot into FideBookOS Now|Restart your laptop and launch FideBookOS 1.25" \
     "Power Off Laptop|Shut down cleanly now") || REPLY=1
 else
   say "=============================================================="

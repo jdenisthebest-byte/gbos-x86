@@ -17,7 +17,7 @@ shell() {
 }
 fail() { log "FATAL: $*"; shell "failure"; }
 
-log "=== FideBookOS 1.0 Stable boot, kernel $(uname -r) ==="
+log "=== FideBookOS 1.25 boot, kernel $(uname -r) ==="
 mdev -s
 mknod -m 660 /dev/loop-control c 10 237 2>/dev/null
 for i in $(seq 0 15); do mknod -m 660 /dev/loop$i b 7 $i 2>/dev/null; done
@@ -69,12 +69,12 @@ boot_menu() {
   done
   if [ -x /bin/fidebook-gui ] && [ ! -f /a11y/active ]; then
     if [ -n "$SYS" ]; then
-      c=$(/bin/fidebook-gui menu "$def" "$mt" "FideBookOS" "Select how you want to start FideBookOS 1.0 Stable" \
+      c=$(/bin/fidebook-gui menu "$def" "$mt" "FideBookOS" "Select how you want to start FideBookOS 1.25" \
           "Try FideBookOS Live|Run directly from this USB drive (nothing on your laptop is modified)" \
           "Install or Update FideBookOS|Launch the FideBookOS Graphical Installer" \
           "Boot Installed FideBookOS|Start FideBookOS from your internal SSD") && gui_ok=1 || gui_ok=0
     else
-      c=$(/bin/fidebook-gui menu "$def" "$mt" "FideBookOS" "Select how you want to start FideBookOS 1.0 Stable" \
+      c=$(/bin/fidebook-gui menu "$def" "$mt" "FideBookOS" "Select how you want to start FideBookOS 1.25" \
           "Try FideBookOS Live|Run directly from this USB drive (nothing on your laptop is modified)" \
           "Install FideBookOS|Launch the FideBookOS Graphical Installer") && gui_ok=1 || gui_ok=0
     fi
@@ -89,7 +89,7 @@ boot_menu() {
   sleep 1
   while read -t 1 -r _junk < /dev/tty1 2>/dev/null; do :; done
   {
-    echo; echo "   FideBookOS 1.0 Stable"; echo "   ---------------------"; echo
+    echo; echo "   FideBookOS 1.25"; echo "   ---------------"; echo
     echo "   1) Try FideBookOS live from this USB (nothing is saved)"
     echo "   2) Install or update FideBookOS on this laptop's internal SSD"
     [ -n "$SYS" ] && echo "   3) Boot the installed FideBookOS"

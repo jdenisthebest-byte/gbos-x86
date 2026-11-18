@@ -1,11 +1,14 @@
 #!/bin/sh
-# End-to-end validation suite for FideBookOS 1.0 Stable:
+# End-to-end validation suite for FideBookOS 1.25:
 #   1. Zero leftover gbos branding in usb/
-#   2. Visual branding assets, 60 FPS motion-blur bootanimation.zip, and v2-signed RRO overlays
-#   3. Material 3 FideBook Setup Wizard APK + strict first-boot-only OOBE lifecycle
-#   4. Acer 04f2:b79c + generic UVC laptop webcam configuration & VAAPI JPEG fix
-#   5. Static graphical installer/boot menu binary (fidebook-gui)
-#   6. Kernel 6.18.21-fidebook + amdgpu.ko + mt7902e.ko + btmtk.ko + btusb.ko ABI verification
+#   2. Visual branding assets, 60 FPS motion-blur bootanimation.zip, 5 v2-signed RRO overlays
+#      (with verified ResTable_config byte offsets), FideBookSetup.apk & FideBookVisualSettings.apk
+#      (zero libc++_shared.so dependency, 16KB aligned, IA_SETTINGS Display & Homepage injection)
+#   3. Material 3 FideBook Setup Wizard first-boot lifecycle + live Settings Liquid Glass --fx toggle
+#   4. ARM64 mobile app native bridge auto-switch (libndk_translation.so on AMD Ryzen / non-AVX-512)
+#   5. Acer 04f2:b79c + generic UVC laptop webcam configuration & VAAPI JPEG fix
+#   6. Static graphical installer/boot menu binary (fidebook-gui) + stage0 mounts
+#   7. Kernel 6.18.21-fidebook + amdgpu.ko + mt7902e.ko + btmtk.ko + btusb.ko ABI verification
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 W=$(mktemp -d "${TMPDIR:-/tmp}/fidebook-rel.XXXXXX"); trap 'rm -rf "$W"' EXIT
@@ -130,28 +133,49 @@ def check_apk_v2(apk_path: Path):
                 while pp < p + csz:
                     pct, pchl, pcsz = struct.unpack_from("<HHI", arsc, pp)
                     assert pcsz >= pchl and pp + pcsz <= p + csz
+                    if pct == 0x0201:
+                        # Guard against ResTable_config offset regression: locale[8..11] must be 0!
+                        cfg = arsc[pp + 20 : pp + 84]
+                        assert cfg[8:12] == b"\x00\x00\x00\x00", f"{apk_path.name} bogus locale in ResTable_config: {cfg[8:12].hex()}"
+                        assert cfg[16:20] == b"\x00\x00\x00\x00", f"{apk_path.name} bogus input/keyboard in ResTable_config!"
                     pp += pcsz
                 assert pp == p + csz
             p += csz
         assert p == len(arsc)
 
-for ov in ("FideBookLauncherOverlay.apk", "FideBookSettingsOverlay.apk"):
+for ov in (
+    "FideBookLauncherOverlay.apk",
+    "FideBookSettingsOverlay.apk",
+    "FideBookGlassFrameworkOverlay.apk",
+    "FideBookGlassLauncherOverlay.apk",
+    "FideBookGlassSystemUIOverlay.apk",
+):
     check_apk_v2(root / "usb/branding/overlays" / ov)
 
-setup_apk = root / "usb/branding/app/FideBookSetup.apk"
-check_apk_v2(setup_apk)
-raw_setup = setup_apk.read_bytes()
-with zipfile.ZipFile(io.BytesIO(raw_setup), "r") as z:
-    dex = z.read("classes.dex")
-    assert dex[:8] == b"dex\n035\x00"
-    adler, = struct.unpack_from("<I", dex, 8)
-    assert (zlib.adler32(dex[12:]) & 0xFFFFFFFF) == adler
-    assert hashlib.sha1(dex[32:]).digest() == dex[12:32]
-    so_info = z.getinfo("lib/x86_64/libfidebook_setup.so")
-    assert so_info.compress_type == zipfile.ZIP_STORED
-    fn_len, ex_len = struct.unpack_from("<HH", raw_setup, so_info.header_offset + 26)
-    data_off = so_info.header_offset + 30 + fn_len + ex_len
-    assert data_off % 16384 == 0, f"libfidebook_setup.so offset {data_off} not 16KB-aligned"
+for app_name, so_rel in (
+    ("FideBookSetup.apk", "lib/x86_64/libfidebook_setup.so"),
+    ("FideBookVisualSettings.apk", "lib/x86_64/libfidebook_visual.so"),
+):
+    apk_p = root / "usb/branding/app" / app_name
+    check_apk_v2(apk_p)
+    raw_apk = apk_p.read_bytes()
+    with zipfile.ZipFile(io.BytesIO(raw_apk), "r") as z:
+        dex = z.read("classes.dex")
+        assert dex[:8] == b"dex\n035\x00"
+        adler, = struct.unpack_from("<I", dex, 8)
+        assert (zlib.adler32(dex[12:]) & 0xFFFFFFFF) == adler
+        assert hashlib.sha1(dex[32:]).digest() == dex[12:32]
+        so_info = z.getinfo(so_rel)
+        assert so_info.compress_type == zipfile.ZIP_STORED
+        fn_len, ex_len = struct.unpack_from("<HH", raw_apk, so_info.header_offset + 26)
+        data_off = so_info.header_offset + 30 + fn_len + ex_len
+        assert data_off % 16384 == 0, f"{so_rel} offset {data_off} not 16KB-aligned"
+        so_bytes = z.read(so_rel)
+        assert b"libc++_shared.so" not in so_bytes, f"{so_rel} must NOT depend on libc++_shared.so!"
+        if app_name == "FideBookVisualSettings.apk":
+            ax = z.read("AndroidManifest.xml")
+            for req_s in ("com.android.settings.action.IA_SETTINGS", "com.android.settings.category.ia.display", "com.android.settings.category.ia.homepage"):
+                assert req_s.encode("utf-16le") in ax, f"missing {req_s} in FideBookVisualSettings.apk"
 PY
 
 # 3. Test First-Boot-Only OOBE Lifecycle (usb/oobe_apply.sh)
@@ -252,6 +276,63 @@ if grep -q 'org.fidebookos.setup/.SetupActivity' "$OOBE_T/am.log"; then
   bad "OOBE Boot #2: SetupActivity launched again on second boot!"
 else
   ok "OOBE Boot #2: SetupActivity NEVER starts again after first boot"
+fi
+
+# Live Settings Toggle Test (--fx): turn Liquid Glass OFF then ON
+: > "$OOBE_T/cmds.log"
+cat > "$OOBE_T/oobe_dir/fx.cmd" <<'EOF'
+LIQUID_GLASS=0
+LIQUID_GLASS_LEVEL=3
+MOTION_BLUR=all
+EOF
+: > "$OOBE_T/oobe_dir/fx.trigger"
+FAKE_OOBE="$OOBE_T" PATH="$OOBE_T/bin:$PATH" \
+  FIDEBOOK_OOBE_DIR="$OOBE_T/oobe_dir" \
+  FIDEBOOK_PERSIST_CFG="$OOBE_T/fidebook.cfg" \
+  sh "$ROOT/usb/oobe_apply.sh" --fx
+if grep -q 'setprop persist.fidebook.liquid_glass 0' "$OOBE_T/cmds.log" \
+   && grep -q 'cmd overlay disable --user 10 org.fidebookos.glass.launcher' "$OOBE_T/cmds.log" \
+   && grep -q 'cmd overlay disable --user 10 org.fidebookos.glass.systemui' "$OOBE_T/cmds.log" \
+   && grep -q '^LIQUID_GLASS=0$' "$OOBE_T/fidebook.cfg"; then
+  ok "Liquid Glass Settings toggle (--fx): disables refraction & RRO overlays live with zero reboot"
+else
+  bad "Liquid Glass Settings toggle (--fx) failed"
+fi
+
+# 3b. ARM64 Mobile Apps Native Bridge Test + FideBookOS 1.25 build.prop rewrite
+NB_T="$W/nb"
+mkdir -p "$NB_T"
+cat > "$NB_T/src_system.prop" <<'EOF'
+ro.build.display.id=google_desktop
+ro.dalvik.vm.native.bridge=libhoudini.so
+ro.dalvik.vm.isa.arm64=x86_64
+EOF
+cat > "$NB_T/cpu_amd" <<'EOF'
+vendor_id	: AuthenticAMD
+flags		: fpu vme avx avx2
+EOF
+cat > "$NB_T/cpu_intel_avx512" <<'EOF'
+vendor_id	: GenuineIntel
+flags		: fpu vme avx avx2 avx512f
+EOF
+sed -n '/^# --- FideBookOS 1.25 multi-partition build.prop/,/^fidebook_rewrite_partition_prop "\${NEWROOT/p' "$ROOT/usb/hook.sh" | grep -v '^fidebook_rewrite_partition_prop "\${NEWROOT' > "$NB_T/prop.sh"
+(
+  CPUINFO="$NB_T/cpu_amd" PROP_NOBIND=1 DEV_NAME="FideBook"
+  . "$NB_T/prop.sh"
+  fidebook_rewrite_partition_prop "$NB_T/src_system.prop" "$NB_T/out_amd.prop" system
+)
+(
+  CPUINFO="$NB_T/cpu_intel_avx512" PROP_NOBIND=1 DEV_NAME="FideBook"
+  . "$NB_T/prop.sh"
+  fidebook_rewrite_partition_prop "$NB_T/src_system.prop" "$NB_T/out_intel.prop" system
+)
+if grep -q '^ro.build.display.id=FideBookOS 1.25$' "$NB_T/out_amd.prop" \
+   && grep -q '^ro.fidebook.version=1.25$' "$NB_T/out_amd.prop" \
+   && grep -q '^ro.dalvik.vm.native.bridge=libndk_translation.so$' "$NB_T/out_amd.prop" \
+   && grep -q '^ro.dalvik.vm.native.bridge=libhoudini.so$' "$NB_T/out_intel.prop"; then
+  ok "ARM64 mobile apps + 1.25 branding: switches AMD Ryzen to libndk_translation.so (Berberis) & sets FideBookOS 1.25"
+else
+  bad "ARM64 native bridge / 1.25 build.prop rewrite failed"; cat "$NB_T/out_amd.prop"
 fi
 
 # 4. Laptop Webcam Auto-Config (Acer Chicony 04f2:b79c + UVC discovery + VAAPI JPEG disable on AMD)

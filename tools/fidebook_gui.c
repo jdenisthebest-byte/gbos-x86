@@ -967,7 +967,7 @@ static int cmd_progress(struct disp_ctx *d, int argc, char **argv) {
 
         if (detail[0])
             draw_text(d, x0 + 30, y0 + 108, detail, 1, 0x94A3B8);
-        draw_text(d, x0 + 30, y0 + 136, "FideBookOS 1.0 Stable  •  Hardware Vulkan + Wi-Fi/BT Ready", 1, 0x475569);
+        draw_text(d, x0 + 30, y0 + 136, "FideBookOS 1.25  •  Liquid Glass + Vulkan 1.4 + Wi-Fi/BT Ready", 1, 0x475569);
 
         disp_present(d);
         usleep(40000);

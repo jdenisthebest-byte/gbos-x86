@@ -23,7 +23,9 @@ from PIL import Image
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LOGO_ALPHA = REPO_ROOT / "usb" / "branding" / "fidebookos-logo-alpha.png"
 NATIVE_SO = Path(__file__).resolve().parent / "out" / "libfidebook_setup.so"
+VISUAL_SO = Path(__file__).resolve().parent / "out" / "libfidebook_visual.so"
 OUT_APK = REPO_ROOT / "usb" / "branding" / "app" / "FideBookSetup.apk"
+OUT_VISUAL_APK = REPO_ROOT / "usb" / "branding" / "app" / "FideBookVisualSettings.apk"
 
 
 # ==============================================================================
@@ -62,7 +64,13 @@ def mutf8_encode(s: str) -> bytes:
     return uleb128(len(s)) + raw + b"\x00"
 
 
-def build_classes_dex() -> bytes:
+def build_classes_dex(
+    pkg_slash: str = "org/fidebookos/setup",
+    act_name: str = "SetupActivity",
+    lib_name: str = "fidebook_setup",
+) -> bytes:
+    ac_desc = f"L{pkg_slash}/ActionClick;"
+    sa_desc = f"L{pkg_slash}/{act_name};"
     # Collect all strings needed by types, protos, fields, methods, and const-string
     strings_set = {
         "<clinit>",
@@ -79,14 +87,15 @@ def build_classes_dex() -> bytes:
         "Ljava/lang/Runnable;",
         "Ljava/lang/String;",
         "Ljava/lang/System;",
-        "Lorg/fidebookos/setup/ActionClick;",
-        "Lorg/fidebookos/setup/SetupActivity;",
+        ac_desc,
+        sa_desc,
         "V",
         "VI",
         "VIL",
         "VL",
+        "VLI",
         "dispatchAction",
-        "fidebook_setup",
+        lib_name,
         "host",
         "id",
         "loadLibrary",
@@ -117,35 +126,18 @@ def build_classes_dex() -> bytes:
         "Ljava/lang/Runnable;",
         "Ljava/lang/String;",
         "Ljava/lang/System;",
-        "Lorg/fidebookos/setup/ActionClick;",
-        "Lorg/fidebookos/setup/SetupActivity;",
+        ac_desc,
+        sa_desc,
         "V",
     ], key=lambda t: s_idx[t])
     t_idx = {t: i for i, t in enumerate(type_descs)}
 
-    # Protos: (shorty, return_type, param_types_tuple)
-    # Must be sorted by return_type idx, then param_types lexicographically by type_idx
     raw_protos = [
         ("V", "V", ()),
         ("VL", "V", ("Landroid/os/Bundle;",)),
         ("VL", "V", ("Landroid/view/View;",)),
         ("VL", "V", ("Ljava/lang/String;",)),
-        ("VI", "V", ("Lorg/fidebookos/setup/SetupActivity;", "I")),
-        ("VIL", "V", ("I", "Landroid/view/View;")),
-    ]
-    # Note: shorty for (SetupActivity, I) -> V is "VLI"! Let's ensure exact shorty!
-    strings_set.add("VLI")
-    strings = sorted(strings_set)
-    s_idx = {s: i for i, s in enumerate(strings)}
-    type_descs = sorted(type_descs, key=lambda t: s_idx[t])
-    t_idx = {t: i for i, t in enumerate(type_descs)}
-
-    raw_protos = [
-        ("V", "V", ()),
-        ("VL", "V", ("Landroid/os/Bundle;",)),
-        ("VL", "V", ("Landroid/view/View;",)),
-        ("VL", "V", ("Ljava/lang/String;",)),
-        ("VLI", "V", ("Lorg/fidebookos/setup/SetupActivity;", "I")),
+        ("VLI", "V", (sa_desc, "I")),
         ("VIL", "V", ("I", "Landroid/view/View;")),
     ]
     protos = sorted(raw_protos, key=lambda p: (t_idx[p[1]], tuple(t_idx[x] for x in p[2])))
@@ -153,9 +145,9 @@ def build_classes_dex() -> bytes:
 
     # Fields: (class_desc, type_desc, name) sorted by (class_idx, name_idx, type_idx)
     raw_fields = [
-        ("Lorg/fidebookos/setup/ActionClick;", "Lorg/fidebookos/setup/SetupActivity;", "host"),
-        ("Lorg/fidebookos/setup/ActionClick;", "I", "id"),
-        ("Lorg/fidebookos/setup/SetupActivity;", "J", "nativePtr"),
+        (ac_desc, sa_desc, "host"),
+        (ac_desc, "I", "id"),
+        (sa_desc, "J", "nativePtr"),
     ]
     fields = sorted(raw_fields, key=lambda f: (t_idx[f[0]], s_idx[f[2]], t_idx[f[1]]))
     f_idx = {(f[0], f[2], f[1]): i for i, f in enumerate(fields)}
@@ -170,22 +162,22 @@ def build_classes_dex() -> bytes:
         ("Landroid/app/Activity;", "V", (), "onDestroy"),
         ("Landroid/app/Activity;", "V", (), "onResume"),
         # ActionClick methods
-        ("Lorg/fidebookos/setup/ActionClick;", "V", ("Lorg/fidebookos/setup/SetupActivity;", "I"), "<init>"),
-        ("Lorg/fidebookos/setup/ActionClick;", "V", ("Landroid/view/View;",), "onClick"),
-        ("Lorg/fidebookos/setup/ActionClick;", "V", (), "run"),
-        # SetupActivity direct + virtual methods
-        ("Lorg/fidebookos/setup/SetupActivity;", "V", (), "<clinit>"),
-        ("Lorg/fidebookos/setup/SetupActivity;", "V", (), "<init>"),
-        ("Lorg/fidebookos/setup/SetupActivity;", "V", ("I", "Landroid/view/View;"), "nativeOnAction"),
-        ("Lorg/fidebookos/setup/SetupActivity;", "V", (), "nativeOnBack"),
-        ("Lorg/fidebookos/setup/SetupActivity;", "V", ("Landroid/os/Bundle;",), "nativeOnCreate"),
-        ("Lorg/fidebookos/setup/SetupActivity;", "V", (), "nativeOnDestroy"),
-        ("Lorg/fidebookos/setup/SetupActivity;", "V", (), "nativeOnResume"),
-        ("Lorg/fidebookos/setup/SetupActivity;", "V", ("I", "Landroid/view/View;"), "dispatchAction"),
-        ("Lorg/fidebookos/setup/SetupActivity;", "V", (), "onBackPressed"),
-        ("Lorg/fidebookos/setup/SetupActivity;", "V", ("Landroid/os/Bundle;",), "onCreate"),
-        ("Lorg/fidebookos/setup/SetupActivity;", "V", (), "onDestroy"),
-        ("Lorg/fidebookos/setup/SetupActivity;", "V", (), "onResume"),
+        (ac_desc, "V", (sa_desc, "I"), "<init>"),
+        (ac_desc, "V", ("Landroid/view/View;",), "onClick"),
+        (ac_desc, "V", (), "run"),
+        # Activity direct + virtual methods
+        (sa_desc, "V", (), "<clinit>"),
+        (sa_desc, "V", (), "<init>"),
+        (sa_desc, "V", ("I", "Landroid/view/View;"), "nativeOnAction"),
+        (sa_desc, "V", (), "nativeOnBack"),
+        (sa_desc, "V", ("Landroid/os/Bundle;",), "nativeOnCreate"),
+        (sa_desc, "V", (), "nativeOnDestroy"),
+        (sa_desc, "V", (), "nativeOnResume"),
+        (sa_desc, "V", ("I", "Landroid/view/View;"), "dispatchAction"),
+        (sa_desc, "V", (), "onBackPressed"),
+        (sa_desc, "V", ("Landroid/os/Bundle;",), "onCreate"),
+        (sa_desc, "V", (), "onDestroy"),
+        (sa_desc, "V", (), "onResume"),
     ]
     methods = sorted(raw_methods, key=lambda m: (t_idx[m[0]], s_idx[m[3]], p_idx[(m[1], m[2])]))
     m_idx = {(m[0], m[3], m[1], m[2]): i for i, m in enumerate(methods)}
@@ -237,8 +229,8 @@ def build_classes_dex() -> bytes:
     OP_INVOKE_DIRECT = 0x70
     OP_INVOKE_STATIC = 0x71
 
-    fld_host = f_idx[("Lorg/fidebookos/setup/ActionClick;", "host", "Lorg/fidebookos/setup/SetupActivity;")]
-    fld_id = f_idx[("Lorg/fidebookos/setup/ActionClick;", "id", "I")]
+    fld_host = f_idx[(ac_desc, "host", sa_desc)]
+    fld_id = f_idx[(ac_desc, "id", "I")]
 
     m_obj_init = m_idx[("Ljava/lang/Object;", "<init>", "V", ())]
     m_sys_loadlib = m_idx[("Ljava/lang/System;", "loadLibrary", "V", ("Ljava/lang/String;",))]
@@ -247,17 +239,17 @@ def build_classes_dex() -> bytes:
     m_act_ondestroy = m_idx[("Landroid/app/Activity;", "onDestroy", "V", ())]
     m_act_onresume = m_idx[("Landroid/app/Activity;", "onResume", "V", ())]
 
-    m_dispatch = m_idx[("Lorg/fidebookos/setup/SetupActivity;", "dispatchAction", "V", ("I", "Landroid/view/View;"))]
-    m_nat_action = m_idx[("Lorg/fidebookos/setup/SetupActivity;", "nativeOnAction", "V", ("I", "Landroid/view/View;"))]
-    m_nat_back = m_idx[("Lorg/fidebookos/setup/SetupActivity;", "nativeOnBack", "V", ())]
-    m_nat_create = m_idx[("Lorg/fidebookos/setup/SetupActivity;", "nativeOnCreate", "V", ("Landroid/os/Bundle;",))]
-    m_nat_destroy = m_idx[("Lorg/fidebookos/setup/SetupActivity;", "nativeOnDestroy", "V", ())]
-    m_nat_resume = m_idx[("Lorg/fidebookos/setup/SetupActivity;", "nativeOnResume", "V", ())]
+    m_dispatch = m_idx[(sa_desc, "dispatchAction", "V", ("I", "Landroid/view/View;"))]
+    m_nat_action = m_idx[(sa_desc, "nativeOnAction", "V", ("I", "Landroid/view/View;"))]
+    m_nat_back = m_idx[(sa_desc, "nativeOnBack", "V", ())]
+    m_nat_create = m_idx[(sa_desc, "nativeOnCreate", "V", ("Landroid/os/Bundle;",))]
+    m_nat_destroy = m_idx[(sa_desc, "nativeOnDestroy", "V", ())]
+    m_nat_resume = m_idx[(sa_desc, "nativeOnResume", "V", ())]
 
     # Code items
     code_items: dict[str, bytes] = {}
 
-    # ActionClick.<init>(SetupActivity, int): v0=this, v1=host, v2=id
+    # ActionClick.<init>(Activity, int): v0=this, v1=host, v2=id
     code_items["ac_init"] = pack_code(3, 3, 1,
         insn_35c(OP_INVOKE_DIRECT, [0], m_obj_init) +
         insn_22c(OP_IPUT_OBJECT, 1, 0, fld_host) +
@@ -279,9 +271,9 @@ def build_classes_dex() -> bytes:
         insn_35c(OP_INVOKE_VIRTUAL, [0, 1, 2], m_dispatch) +
         INSN_RETURN_VOID
     )
-    # SetupActivity.<clinit>()
+    # Activity.<clinit>()
     code_items["sa_clinit"] = pack_code(1, 0, 1,
-        insn_21c(OP_CONST_STRING, 0, s_idx["fidebook_setup"]) +
+        insn_21c(OP_CONST_STRING, 0, s_idx[lib_name]) +
         insn_35c(OP_INVOKE_STATIC, [0], m_sys_loadlib) +
         INSN_RETURN_VOID
     )
@@ -411,26 +403,26 @@ def build_classes_dex() -> bytes:
         (fld_id, 0x0011),    # ACC_PUBLIC | ACC_FINAL
     ]
     ac_dmethods = [
-        (m_idx[("Lorg/fidebookos/setup/ActionClick;", "<init>", "V", ("Lorg/fidebookos/setup/SetupActivity;", "I"))],
+        (m_idx[(ac_desc, "<init>", "V", (sa_desc, "I"))],
          0x10001, code_offsets["ac_init"]),
     ]
     ac_vmethods = [
-        (m_idx[("Lorg/fidebookos/setup/ActionClick;", "onClick", "V", ("Landroid/view/View;",))],
+        (m_idx[(ac_desc, "onClick", "V", ("Landroid/view/View;",))],
          0x0001, code_offsets["ac_onclick"]),
-        (m_idx[("Lorg/fidebookos/setup/ActionClick;", "run", "V", ())],
+        (m_idx[(ac_desc, "run", "V", ())],
          0x0001, code_offsets["ac_run"]),
     ]
     ac_class_data_off = cur_off()
     data += (uleb128(0) + uleb128(len(ac_ifields)) + uleb128(len(ac_dmethods)) + uleb128(len(ac_vmethods)) +
              encode_fields(ac_ifields) + encode_methods(ac_dmethods) + encode_methods(ac_vmethods))
 
-    # SetupActivity class_data
+    # Activity class_data
     sa_ifields = [
-        (f_idx[("Lorg/fidebookos/setup/SetupActivity;", "nativePtr", "J")], 0x0002),  # ACC_PRIVATE
+        (f_idx[(sa_desc, "nativePtr", "J")], 0x0002),  # ACC_PRIVATE
     ]
     sa_dmethods = [
-        (m_idx[("Lorg/fidebookos/setup/SetupActivity;", "<clinit>", "V", ())], 0x10008, code_offsets["sa_clinit"]),
-        (m_idx[("Lorg/fidebookos/setup/SetupActivity;", "<init>", "V", ())], 0x10001, code_offsets["sa_init"]),
+        (m_idx[(sa_desc, "<clinit>", "V", ())], 0x10008, code_offsets["sa_clinit"]),
+        (m_idx[(sa_desc, "<init>", "V", ())], 0x10001, code_offsets["sa_init"]),
         (m_nat_action, 0x0102, 0),
         (m_nat_back, 0x0102, 0),
         (m_nat_create, 0x0102, 0),
@@ -439,10 +431,10 @@ def build_classes_dex() -> bytes:
     ]
     sa_vmethods = [
         (m_dispatch, 0x0001, code_offsets["sa_dispatch"]),
-        (m_idx[("Lorg/fidebookos/setup/SetupActivity;", "onBackPressed", "V", ())], 0x0001, code_offsets["sa_back"]),
-        (m_idx[("Lorg/fidebookos/setup/SetupActivity;", "onCreate", "V", ("Landroid/os/Bundle;",))], 0x0004, code_offsets["sa_create"]),
-        (m_idx[("Lorg/fidebookos/setup/SetupActivity;", "onDestroy", "V", ())], 0x0004, code_offsets["sa_destroy"]),
-        (m_idx[("Lorg/fidebookos/setup/SetupActivity;", "onResume", "V", ())], 0x0004, code_offsets["sa_resume"]),
+        (m_idx[(sa_desc, "onBackPressed", "V", ())], 0x0001, code_offsets["sa_back"]),
+        (m_idx[(sa_desc, "onCreate", "V", ("Landroid/os/Bundle;",))], 0x0004, code_offsets["sa_create"]),
+        (m_idx[(sa_desc, "onDestroy", "V", ())], 0x0004, code_offsets["sa_destroy"]),
+        (m_idx[(sa_desc, "onResume", "V", ())], 0x0004, code_offsets["sa_resume"]),
     ]
     sa_class_data_off = cur_off()
     data += (uleb128(0) + uleb128(len(sa_ifields)) + uleb128(len(sa_dmethods)) + uleb128(len(sa_vmethods)) +
@@ -490,7 +482,7 @@ def build_classes_dex() -> bytes:
     class_defs_bin = (
         struct.pack(
             "<IIIIIIII",
-            t_idx["Lorg/fidebookos/setup/ActionClick;"],
+            t_idx[ac_desc],
             0x0011,  # ACC_PUBLIC | ACC_FINAL
             t_idx["Ljava/lang/Object;"],
             tl_offsets[ac_ifaces],
@@ -501,7 +493,7 @@ def build_classes_dex() -> bytes:
         ) +
         struct.pack(
             "<IIIIIIII",
-            t_idx["Lorg/fidebookos/setup/SetupActivity;"],
+            t_idx[sa_desc],
             0x0001,  # ACC_PUBLIC
             t_idx["Landroid/app/Activity;"],
             0,
@@ -654,7 +646,7 @@ def build_setup_manifest(icon_res_id: int) -> bytes:
         "manifest",
         "package",
         "org.fidebookos.setup",
-        "1.0-stable",
+        "1.25",
         "uses-sdk",
         "uses-permission",
         "android.permission.ACCESS_NETWORK_STATE",
@@ -721,8 +713,8 @@ def build_setup_manifest(icon_res_id: int) -> bytes:
     xml_nodes = (
         ns_start +
         start_elem("manifest", [
-            attr_int(ANDROID_NS, "versionCode", TYPE_INT_DEC, 100),
-            attr_str(ANDROID_NS, "versionName", "1.0-stable"),
+            attr_int(ANDROID_NS, "versionCode", TYPE_INT_DEC, 125),
+            attr_str(ANDROID_NS, "versionName", "1.25"),
             attr_str(None, "package", "org.fidebookos.setup"),
         ], 1) +
         start_elem("uses-sdk", [
@@ -761,6 +753,178 @@ def build_setup_manifest(icon_res_id: int) -> bytes:
     return struct.pack("<HHI", 0x0003, 8, total) + sp_chunk + rm_chunk + xml_nodes
 
 
+def build_visual_manifest(icon_res_id: int) -> bytes:
+    """Build AndroidManifest.xml for FideBookVisualSettings.apk (injected into Android Settings
+    Display & touch AND Settings Homepage via com.android.settings.action.IA_SETTINGS)."""
+    ANDROID_NS = "http://schemas.android.com/apk/res/android"
+    attr_defs = [
+        ("label",               0x01010001),
+        ("icon",                0x01010002),
+        ("name",                0x01010003),
+        ("enabled",             0x0101000e),
+        ("exported",            0x01010010),
+        ("configChanges",       0x0101001f),
+        ("value",               0x01010024),
+        ("resource",            0x01010025),
+        ("targetActivity",      0x01010202),
+        ("minSdkVersion",       0x0101020c),
+        ("versionCode",         0x0101021b),
+        ("versionName",         0x0101021c),
+        ("targetSdkVersion",    0x01010270),
+        ("hardwareAccelerated", 0x010102d3),
+        ("extractNativeLibs",   0x010104ea),
+    ]
+    strings = [name for name, _ in attr_defs]
+    res_ids = [rid for _, rid in attr_defs]
+
+    extra = [
+        ANDROID_NS,
+        "android",
+        "manifest",
+        "package",
+        "org.fidebookos.settings.visual",
+        "1.25",
+        "uses-sdk",
+        "application",
+        "Liquid Glass & Motion",
+        "activity",
+        "activity-alias",
+        "meta-data",
+        "org.fidebookos.settings.visual.VisualActivity",
+        "org.fidebookos.settings.visual.VisualHomepageEntry",
+        "intent-filter",
+        "action",
+        "category",
+        "com.android.settings.action.IA_SETTINGS",
+        "com.android.settings.action.EXTRA_SETTINGS",
+        "android.intent.category.DEFAULT",
+        "com.android.settings.category",
+        "com.android.settings.category.ia.display",
+        "com.android.settings.category.ia.homepage",
+        "com.android.settings.title",
+        "com.android.settings.summary",
+        "com.android.settings.keyhint",
+        "com.android.settings.icon",
+        "Taskbar, Control Center & App Menu refraction and 60 FPS scroll blur",
+        "Refractive glass & motion blur",
+        "fidebook_liquid_glass_display",
+        "fidebook_liquid_glass_home",
+    ]
+    for s in extra:
+        if s not in strings:
+            strings.append(s)
+    idx = {s: i for i, s in enumerate(strings)}
+
+    sp_chunk = pack_utf16_string_pool(strings)
+    rm_size = 8 + 4 * len(res_ids)
+    rm_chunk = struct.pack("<HHI", 0x0180, 8, rm_size) + b"".join(struct.pack("<I", r) for r in res_ids)
+
+    TYPE_REFERENCE = 0x01
+    TYPE_STRING = 0x03
+    TYPE_INT_DEC = 0x10
+    TYPE_INT_HEX = 0x11
+    TYPE_INT_BOOL = 0x12
+
+    def attr_str(ns: str | None, name: str, val: str) -> bytes:
+        ns_i = idx[ns] if ns else -1
+        v_i = idx[val]
+        return struct.pack("<iiihBBi", ns_i, idx[name], v_i, 8, 0, TYPE_STRING, v_i)
+
+    def attr_int(ns: str | None, name: str, dtype: int, val: int) -> bytes:
+        ns_i = idx[ns] if ns else -1
+        return struct.pack("<iiihBBi", ns_i, idx[name], -1, 8, 0, dtype, val)
+
+    def start_elem(name: str, attrs: list[bytes], line: int = 1) -> bytes:
+        body = b"".join(attrs)
+        return struct.pack("<HHIIIiiHHHHHH", 0x0102, 16, 36 + len(body), line, 0xFFFFFFFF,
+                           -1, idx[name], 0x14, 0x14, len(attrs), 0, 0, 0) + body
+
+    def end_elem(name: str, line: int = 1) -> bytes:
+        return struct.pack("<HHIIIii", 0x0103, 16, 24, line, 0xFFFFFFFF, -1, idx[name])
+
+    def meta_str(mname: str, mval: str) -> bytes:
+        return start_elem("meta-data", [
+            attr_str(ANDROID_NS, "name", mname),
+            attr_str(ANDROID_NS, "value", mval),
+        ], 8) + end_elem("meta-data", 8)
+
+    def meta_res(mname: str, rid: int) -> bytes:
+        return start_elem("meta-data", [
+            attr_str(ANDROID_NS, "name", mname),
+            attr_int(ANDROID_NS, "resource", TYPE_REFERENCE, rid),
+        ], 8) + end_elem("meta-data", 8)
+
+    ns_start = struct.pack("<HHIIIii", 0x0100, 16, 24, 1, 0xFFFFFFFF, idx["android"], idx[ANDROID_NS])
+    ns_end = struct.pack("<HHIIIii", 0x0101, 16, 24, 1, 0xFFFFFFFF, idx["android"], idx[ANDROID_NS])
+
+    ia_filter = (
+        start_elem("intent-filter", [], 6) +
+        start_elem("action", [attr_str(ANDROID_NS, "name", "com.android.settings.action.IA_SETTINGS")], 7) +
+        end_elem("action", 7) +
+        start_elem("category", [attr_str(ANDROID_NS, "name", "android.intent.category.DEFAULT")], 7) +
+        end_elem("category", 7) +
+        end_elem("intent-filter", 6)
+    )
+
+    xml_nodes = (
+        ns_start +
+        start_elem("manifest", [
+            attr_int(ANDROID_NS, "versionCode", TYPE_INT_DEC, 125),
+            attr_str(ANDROID_NS, "versionName", "1.25"),
+            attr_str(None, "package", "org.fidebookos.settings.visual"),
+        ], 1) +
+        start_elem("uses-sdk", [
+            attr_int(ANDROID_NS, "minSdkVersion", TYPE_INT_DEC, 33),
+            attr_int(ANDROID_NS, "targetSdkVersion", TYPE_INT_DEC, 35),
+        ], 2) +
+        end_elem("uses-sdk", 2) +
+        start_elem("application", [
+            attr_str(ANDROID_NS, "label", "Liquid Glass & Motion"),
+            attr_int(ANDROID_NS, "icon", TYPE_REFERENCE, icon_res_id),
+            attr_int(ANDROID_NS, "hardwareAccelerated", TYPE_INT_BOOL, -1),
+            attr_int(ANDROID_NS, "extractNativeLibs", TYPE_INT_BOOL, 0),
+        ], 4) +
+        # 1. Settings -> Display & touch entry
+        start_elem("activity", [
+            attr_str(ANDROID_NS, "label", "Liquid Glass & Motion"),
+            attr_int(ANDROID_NS, "icon", TYPE_REFERENCE, icon_res_id),
+            attr_str(ANDROID_NS, "name", "org.fidebookos.settings.visual.VisualActivity"),
+            attr_int(ANDROID_NS, "enabled", TYPE_INT_BOOL, -1),
+            attr_int(ANDROID_NS, "exported", TYPE_INT_BOOL, -1),
+            attr_int(ANDROID_NS, "configChanges", TYPE_INT_HEX, 0x1FB0),
+        ], 5) +
+        ia_filter +
+        meta_str("com.android.settings.category", "com.android.settings.category.ia.display") +
+        meta_str("com.android.settings.title", "Liquid Glass & Motion") +
+        meta_str("com.android.settings.summary", "Taskbar, Control Center & App Menu refraction and 60 FPS scroll blur") +
+        meta_str("com.android.settings.keyhint", "fidebook_liquid_glass_display") +
+        meta_res("com.android.settings.icon", icon_res_id) +
+        end_elem("activity", 5) +
+        # 2. Settings Homepage sidebar entry
+        start_elem("activity-alias", [
+            attr_str(ANDROID_NS, "label", "Liquid Glass & Motion"),
+            attr_int(ANDROID_NS, "icon", TYPE_REFERENCE, icon_res_id),
+            attr_str(ANDROID_NS, "name", "org.fidebookos.settings.visual.VisualHomepageEntry"),
+            attr_int(ANDROID_NS, "enabled", TYPE_INT_BOOL, -1),
+            attr_int(ANDROID_NS, "exported", TYPE_INT_BOOL, -1),
+            attr_str(ANDROID_NS, "targetActivity", "org.fidebookos.settings.visual.VisualActivity"),
+        ], 9) +
+        ia_filter +
+        meta_str("com.android.settings.category", "com.android.settings.category.ia.homepage") +
+        meta_str("com.android.settings.title", "Liquid Glass & Motion") +
+        meta_str("com.android.settings.summary", "Refractive glass & motion blur") +
+        meta_str("com.android.settings.keyhint", "fidebook_liquid_glass_home") +
+        meta_res("com.android.settings.icon", icon_res_id) +
+        end_elem("activity-alias", 9) +
+        end_elem("application", 4) +
+        end_elem("manifest", 1) +
+        ns_end
+    )
+
+    total = 8 + len(sp_chunk) + len(rm_chunk) + len(xml_nodes)
+    return struct.pack("<HHI", 0x0003, 8, total) + sp_chunk + rm_chunk + xml_nodes
+
+
 def build_arsc(pkg_name: str, icon_path: str) -> bytes:
     global_sp = pack_utf16_string_pool([icon_path])
     type_sp = pack_utf16_string_pool(["drawable"])
@@ -771,8 +935,8 @@ def build_arsc(pkg_name: str, icon_path: str) -> bytes:
 
     cfg = bytearray(64)
     struct.pack_into("<I", cfg, 0, 64)
-    struct.pack_into("<HH", cfg, 8, 0, 480)  # xxhdpi = 480dpi
-    struct.pack_into("<H", cfg, 36, 4)       # sdkVersion = 4
+    struct.pack_into("<H", cfg, 14, 0)       # default density (matches all DPIs & locales)
+    struct.pack_into("<H", cfg, 24, 0)       # sdkVersion = 0
 
     entry = struct.pack("<HHIhBBi", 8, 0, 0, 8, 0, 0x03, 0)
     type_header_size = 20 + len(cfg)
@@ -992,15 +1156,19 @@ def sign_apk_v1_v2(unsigned_entries: list[tuple[str, bytes, bool, int]], key_pem
 def main() -> None:
     if not NATIVE_SO.is_file():
         sys.exit(f"Missing {NATIVE_SO}: compile libfidebook_setup.so first")
+    if not VISUAL_SO.is_file():
+        sys.exit(f"Missing {VISUAL_SO}: compile libfidebook_visual.so first")
     if not LOGO_ALPHA.is_file():
         sys.exit(f"Missing {LOGO_ALPHA}: run tools/build_fidebook_branding.py first")
 
-    dex_bytes = build_classes_dex()
+    dex_bytes = build_classes_dex("org/fidebookos/setup", "SetupActivity", "fidebook_setup")
     verify_dex(dex_bytes)
-    print(f"Verified classes.dex: {len(dex_bytes):,} bytes (DEX 035 Adler32 + SHA-1 + bytecode checks PASS)")
+    visual_dex_bytes = build_classes_dex("org/fidebookos/settings/visual", "VisualActivity", "fidebook_visual")
+    verify_dex(visual_dex_bytes)
+    print(f"Verified classes.dex (setup={len(dex_bytes):,}B, visual={len(visual_dex_bytes):,}B): DEX 035 checks PASS")
 
-    icon_path = "res/drawable-xxhdpi-v4/ic_fidebook_setup.png"
-    icon_img = Image.open(LOGO_ALPHA).convert("RGBA").resize((144, 144), Image.Resampling.LANCZOS)
+    icon_path = "res/drawable/ic_fidebook_setup.png"
+    icon_img = Image.open(LOGO_ALPHA).convert("RGBA").resize((96, 96), Image.Resampling.LANCZOS)
     icon_buf = io.BytesIO()
     icon_img.save(icon_buf, format="PNG", optimize=True)
     icon_bytes = icon_buf.getvalue()
@@ -1009,12 +1177,23 @@ def main() -> None:
     arsc_bytes = build_arsc("org.fidebookos.setup", icon_path)
     so_bytes = NATIVE_SO.read_bytes()
 
+    visual_axml = build_visual_manifest(0x7F010000)
+    visual_arsc = build_arsc("org.fidebookos.settings.visual", icon_path)
+    visual_so_bytes = VISUAL_SO.read_bytes()
+
     entries = [
         ("AndroidManifest.xml", axml_bytes, True, 1),
         ("classes.dex", dex_bytes, True, 1),
         ("resources.arsc", arsc_bytes, False, 4),
         (icon_path, icon_bytes, False, 4),
         ("lib/x86_64/libfidebook_setup.so", so_bytes, False, 16384),
+    ]
+    visual_entries = [
+        ("AndroidManifest.xml", visual_axml, True, 1),
+        ("classes.dex", visual_dex_bytes, True, 1),
+        ("resources.arsc", visual_arsc, False, 4),
+        (icon_path, icon_bytes, False, 4),
+        ("lib/x86_64/libfidebook_visual.so", visual_so_bytes, False, 16384),
     ]
 
     with tempfile.TemporaryDirectory() as td:
@@ -1025,26 +1204,30 @@ def main() -> None:
             "-keyout", str(key_pem), "-outform", "DER", "-out", str(cert_der_path),
             "-days", "10000", "-subj", "/CN=FideBookOS/O=FideBook/C=US"
         ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        signed_apk = sign_apk_v1_v2(entries, key_pem, cert_der_path.read_bytes())
+        cert_der = cert_der_path.read_bytes()
+        signed_apk = sign_apk_v1_v2(entries, key_pem, cert_der)
+        signed_visual_apk = sign_apk_v1_v2(visual_entries, key_pem, cert_der)
 
     OUT_APK.parent.mkdir(parents=True, exist_ok=True)
     OUT_APK.write_bytes(signed_apk)
+    OUT_VISUAL_APK.write_bytes(signed_visual_apk)
 
-    # Post-build ZIP & 16KB alignment check on the final signed APK!
     import zipfile
-    with zipfile.ZipFile(io.BytesIO(signed_apk), "r") as zf:
-        so_info = zf.getinfo("lib/x86_64/libfidebook_setup.so")
-        arsc_info = zf.getinfo("resources.arsc")
-        assert so_info.compress_type == zipfile.ZIP_STORED
-        assert arsc_info.compress_type == zipfile.ZIP_STORED
-        # Compute exact file payload offset inside signed_apk
-        for inf, req_align in ((so_info, 16384), (arsc_info, 4)):
-            off = inf.header_offset
-            fname_len, extra_len = struct.unpack_from("<HH", signed_apk, off + 26)
-            data_off = off + 30 + fname_len + extra_len
-            assert data_off % req_align == 0, f"{inf.filename} data_off={data_off} not {req_align}-aligned!"
-
-    print(f"Built signed FideBookSetup.apk -> {OUT_APK} ({len(signed_apk):,} bytes, 16KB-aligned native lib + APK Sig v2 PASS)")
+    for apk_blob, so_rel, out_p in (
+        (signed_apk, "lib/x86_64/libfidebook_setup.so", OUT_APK),
+        (signed_visual_apk, "lib/x86_64/libfidebook_visual.so", OUT_VISUAL_APK),
+    ):
+        with zipfile.ZipFile(io.BytesIO(apk_blob), "r") as zf:
+            so_info = zf.getinfo(so_rel)
+            arsc_info = zf.getinfo("resources.arsc")
+            assert so_info.compress_type == zipfile.ZIP_STORED
+            assert arsc_info.compress_type == zipfile.ZIP_STORED
+            for inf, req_align in ((so_info, 16384), (arsc_info, 4)):
+                off = inf.header_offset
+                fname_len, extra_len = struct.unpack_from("<HH", apk_blob, off + 26)
+                data_off = off + 30 + fname_len + extra_len
+                assert data_off % req_align == 0, f"{inf.filename} data_off={data_off} not {req_align}-aligned!"
+        print(f"Built signed {out_p.name} -> {out_p} ({len(apk_blob):,} bytes, 16KB-aligned native lib + APK Sig v2 PASS)")
 
 
 if __name__ == "__main__":

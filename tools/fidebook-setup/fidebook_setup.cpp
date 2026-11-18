@@ -1,5 +1,5 @@
-// FideBookOS 1.0 Stable — Native Material 3 Expressive Laptop Setup Wizard (libfidebook_setup.so)
-// Built 100% offline with Android NDK clang++ against public Android framework JNI APIs.
+// FideBookOS 1.25 — Native Material 3 Expressive Laptop Setup Wizard (libfidebook_setup.so)
+// Built 100% offline with Android NDK clang++ (-static-libstdc++) against public Android framework JNI APIs.
 
 #include <jni.h>
 #include <android/log.h>
@@ -38,6 +38,8 @@ enum ActionId : int {
     ACT_DPI_160 = 46,
     ACT_DPI_180 = 47,
     ACT_DPI_200 = 48,
+    ACT_GLASS_ON = 49,
+    ACT_GLASS_OFF = 52,
     ACT_TEST_CAMERA = 50,
     ACT_TEST_SOUND = 51,
     ACT_GOOGLE_SIGNIN = 60,
@@ -161,6 +163,7 @@ public:
     int step = 0; // 0..5 (6 steps)
     int lastStepDir = 1;
     bool darkMode = true;
+    bool liquidGlass = true;
     std::string deviceName = "FideBook";
     std::string motionBlur = "ui"; // "ui" | "all" | "off"
     int targetDpi = 160;
@@ -205,6 +208,9 @@ public:
         if (mb == "all" || mb == "1" || mb == "true") motionBlur = "all";
         else if (mb == "off" || mb == "0" || mb == "false") motionBlur = "off";
         else motionBlur = "ui";
+
+        std::string lg = getSysProp(env, "persist.fidebook.liquid_glass", "1");
+        liquidGlass = !(lg == "0" || lg == "off" || lg == "false");
     }
 
     void captureEditTextIfPresent(JNIEnv* env) {
@@ -603,6 +609,7 @@ public:
             std::string cleanName = sanitizeConfigVal(deviceName);
             if (cleanName.empty()) cleanName = "FideBook";
             fprintf(f, "DEVICE_NAME=\"%s\"\n", cleanName.c_str());
+            fprintf(f, "LIQUID_GLASS=%d\n", liquidGlass ? 1 : 0);
             fprintf(f, "MOTION_BLUR=%s\n", motionBlur.c_str());
             fprintf(f, "DARK_MODE=%s\n", darkMode ? "yes" : "no");
             fprintf(f, "DENSITY=%d\n", targetDpi);
@@ -675,9 +682,9 @@ public:
                     false, 0, "Ready"),
                     makeLP(env, -1, -2, 0.0f, 0, 0, 0, dp(10)));
             addView(env, body, makeOptionCard(env,
-                    "Hardware GPU Vulkan 1.4 + Motion Blur",
-                    "Multi-queue GPU rendering with 60 FPS directional scroll motion blur.",
-                    false, 0, "Active"),
+                    "Liquid Glass + Vulkan 1.4 Motion Blur",
+                    "Real-time optical background refraction on Taskbar, Control Center & App Menu plus 60 FPS scroll blur.",
+                    false, 0, "1.25 New"),
                     makeLP(env, -1, -2, 0.0f, 0, 0, 0, dp(14)));
 
             addView(env, body, makeText(env, "Language & Accessibility", 14.0f, p.onSurfaceVariant, true),
@@ -774,6 +781,16 @@ public:
                     makeLP(env, 0, -2, 1.0f, dp(6), 0, 0, 0));
             addView(env, body, themeRow, makeLP(env, -1, -2, 0.0f, 0, 0, 0, dp(14)));
 
+            // Liquid Glass refraction selector
+            addView(env, body, makeText(env, "Liquid Glass Background Refraction", 13.5f, p.onSurfaceVariant, true),
+                    makeLP(env, -1, -2, 0.0f, 0, 0, 0, dp(6)));
+            jobject glassRow = makeLinear(env, false);
+            addView(env, glassRow, makeOptionCard(env, "Liquid Glass On", "Taskbar, Control Center & App Menu", liquidGlass, ACT_GLASS_ON),
+                    makeLP(env, 0, -2, 1.0f, 0, 0, dp(6), 0));
+            addView(env, glassRow, makeOptionCard(env, "Standard M3", "Classic solid panels", !liquidGlass, ACT_GLASS_OFF),
+                    makeLP(env, 0, -2, 1.0f, dp(6), 0, 0, 0));
+            addView(env, body, glassRow, makeLP(env, -1, -2, 0.0f, 0, 0, 0, dp(14)));
+
             // GPU Scroll Motion Blur selector
             addView(env, body, makeText(env, "Hardware GPU Scroll Motion Blur", 13.5f, p.onSurfaceVariant, true),
                     makeLP(env, -1, -2, 0.0f, 0, 0, 0, dp(6)));
@@ -854,11 +871,12 @@ public:
 
             std::string mbName = (motionBlur == "ui") ? "UI Scroll Motion Blur (60 FPS)"
                                : (motionBlur == "all" ? "Full System Shutter Blur" : "Off");
-            char sumBuf[384];
+            char sumBuf[448];
             snprintf(sumBuf, sizeof(sumBuf),
-                     "Laptop Name: %s\nAppearance: Material 3 %s\nMotion Blur: %s\nDisplay Scaling: %d DPI",
+                     "Laptop Name: %s\nAppearance: Material 3 %s\nLiquid Glass: %s\nMotion Blur: %s\nDisplay Scaling: %d DPI",
                      deviceName.c_str(),
                      darkMode ? "Dark Obsidian" : "Light Daylight",
+                     liquidGlass ? "Enabled (Taskbar, Control Center & App Menu)" : "Off",
                      mbName.c_str(),
                      targetDpi);
 
@@ -939,7 +957,7 @@ public:
         jobject verPill = makeLinear(env, false);
         setPadding(env, verPill, dp(12), dp(5), dp(12), dp(5));
         setViewBg(env, verPill, makeRoundedDrawable(env, p.secondaryContainer, 14.0f));
-        addView(env, verPill, makeText(env, "FideBookOS 1.0", 12.0f, p.onSecondaryContainer, true, 1.0f),
+        addView(env, verPill, makeText(env, "FideBookOS 1.25", 12.0f, p.onSecondaryContainer, true, 1.0f),
                 makeLP(env, -2, -2));
         addView(env, brandRow, verPill, makeLP(env, -2, -2));
         addView(env, leftPane, brandRow, makeLP(env, -1, -2, 0.0f, 0, 0, 0, dp(22)));
@@ -1101,6 +1119,16 @@ public:
                 break;
             case ACT_THEME_LIGHT:
                 darkMode = false;
+                writeApplyTrigger(false);
+                rebuildUi(env, false);
+                break;
+            case ACT_GLASS_ON:
+                liquidGlass = true;
+                writeApplyTrigger(false);
+                rebuildUi(env, false);
+                break;
+            case ACT_GLASS_OFF:
+                liquidGlass = false;
                 writeApplyTrigger(false);
                 rebuildUi(env, false);
                 break;

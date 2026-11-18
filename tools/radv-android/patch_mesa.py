@@ -14,9 +14,10 @@
    Android 17 HWUI (ro.hwui.use_vulkan=true) asserts queueFamilyProperties.queueCount >= 2 on the graphics queue family. Each secondary
    RADV_QUEUE_GENERAL queue (idx > 0) creates its own dedicated kernel amdgpu_ctx entity scheduled natively onto GFX ring 0.
 
-4. FideBookOS Hardware GPU Scroll Motion Blur (radv_QueueSignalReleaseImageANDROID):
-   Adds velocity-gated 7-tap Gaussian shutter motion blur on swapchain release for App Menu (NexusLauncher), Settings, and Control Center
-   (SystemUI), with zero stop-frame ghosting and live toggle via persist.fidebook.motion_blur."""
+4. FideBookOS 1.25 Hardware GPU Scroll Motion Blur & Liquid Glass Cross-Window Refraction:
+   - Velocity-gated 9-tap Gaussian shutter motion blur on swapchain release (fork-safe post-Zygote detection, persist.fidebook.motion_blur).
+   - Cross-window Snell's-law Liquid Glass refraction, chromatic dispersion, vibrancy & Fresnel rim highlights in SurfaceFlinger for
+     Taskbar, App Menu, and Control Center (persist.fidebook.liquid_glass, Kyant0/AndroidLiquidGlass + styropyr0/Prismal optics)."""
 import sys
 
 P = 'src/amd/vulkan/radv_android.c'
@@ -35,6 +36,32 @@ WSI_USAGE_NEW = '''   if (!vk_image_is_android_native_buffer_alias(&image->vk) |
    create_info->usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
    image->vk.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;'''
 
+AHB_IMPORT_OLD = '''      assert(mem->image->vk.android_deferred_create_info);
+      struct radv_image_create_info create_info = {
+         .vk_info = mem->image->vk.android_deferred_create_info,
+         .no_metadata_planes = true,
+         .bo_metadata = &metadata,
+      };'''
+AHB_IMPORT_NEW = '''      assert(mem->image->vk.android_deferred_create_info);
+      mem->image->vk.android_deferred_create_info->usage |=
+         VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+      mem->image->vk.usage |=
+         VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+      {
+         AHardwareBuffer_Desc fb_desc;
+         AHardwareBuffer_describe(buffer, &fb_desc);
+         if (fb_desc.usage & 0x1000ULL) {
+            mem->image->fidebook_tag = 3u; /* AHARDWAREBUFFER_USAGE_COMPOSER_CLIENT_TARGET */
+         } else if (metadata.size_metadata >= 232 && metadata.metadata[56] == 0xF1DE61A5u) {
+            mem->image->fidebook_tag = metadata.metadata[57];
+         }
+      }
+      struct radv_image_create_info create_info = {
+         .vk_info = mem->image->vk.android_deferred_create_info,
+         .no_metadata_planes = true,
+         .bo_metadata = &metadata,
+      };'''
+
 MBLUR_INC_OLD = '''bool
 radv_android_gralloc_supports_format(VkFormat format, VkImageUsageFlags2KHR usage)'''
 MBLUR_INC_NEW = '''#include "fidebook_mblur.h"
@@ -45,9 +72,13 @@ radv_android_gralloc_supports_format(VkFormat format, VkImageUsageFlags2KHR usag
 DH_P = 'src/amd/vulkan/radv_device.h'
 DH_OLD = '''   struct radv_queue *queues;
    uint32_t queue_count;'''
-DH_NEW = '''   struct radv_queue *queues;
+DH_PREV = '''   struct radv_queue *queues;
    uint32_t queue_count;
    void *fidebook_mblur;'''
+DH_NEW = '''   struct radv_queue *queues;
+   uint32_t queue_count;
+   void *fidebook_mblur;
+   void *fidebook_glass;'''
 
 DC_P = 'src/amd/vulkan/radv_device.c'
 DC_OLD = '''   for (unsigned i = 0; i < device->queue_count; i++)
@@ -58,6 +89,101 @@ DC_NEW = '''#if DETECT_OS_ANDROID
 #endif
    for (unsigned i = 0; i < device->queue_count; i++)
       radv_queue_finish(&device->queues[i]);'''
+
+IH_P = 'src/amd/vulkan/radv_image.h'
+IH_OLD = '''   unsigned queue_family_mask;
+   bool exclusive;'''
+IH_NEW = '''   unsigned queue_family_mask;
+   uint32_t fidebook_tag;
+   bool exclusive;'''
+
+IC_P = 'src/amd/vulkan/radv_image.c'
+IC_CREATE_OLD = '''   return radv_image_create(_device,
+                            &(struct radv_image_create_info){
+                               .vk_info = pCreateInfo,
+                               .scanout = scanout,
+                               .prime_blit_src = prime_blit_src,
+                            },
+                            pAllocator, pImage, false);'''
+IC_CREATE_NEW = '''   VkResult fb_res = radv_image_create(_device,
+                            &(struct radv_image_create_info){
+                               .vk_info = pCreateInfo,
+                               .scanout = scanout,
+                               .prime_blit_src = prime_blit_src,
+                            },
+                            pAllocator, pImage, false);
+#if DETECT_OS_ANDROID
+   if (fb_res == VK_SUCCESS && pImage && *pImage) {
+      const char *t_env = getenv("FIDEBOOK_TEST_NEXT_TAG");
+      if (t_env && t_env[0] >= '1' && t_env[0] <= '3')
+         radv_image_from_handle(*pImage)->fidebook_tag = (uint32_t)(t_env[0] - '0');
+   }
+#endif
+   return fb_res;'''
+
+IC_DESTROY_OLD = '''   if (!image)
+      return;
+
+   radv_destroy_image(device, pAllocator, image);'''
+IC_DESTROY_NEW = '''   if (!image)
+      return;
+
+#if DETECT_OS_ANDROID
+   extern void fidebook_glass_on_image_destroy(struct radv_device *device, struct radv_image *image);
+   fidebook_glass_on_image_destroy(device, image);
+#endif
+   radv_destroy_image(device, pAllocator, image);'''
+
+CBH_P = 'src/amd/vulkan/radv_cmd_buffer.h'
+CBH_OLD = '''   VkCommandBufferUsageFlags usage_flags;'''
+CBH_NEW = '''   VkCommandBufferUsageFlags usage_flags;
+   struct radv_image *fidebook_client_target;'''
+
+CBC_P = 'src/amd/vulkan/radv_cmd_buffer.c'
+CBC_RESET_OLD = '''   vk_command_buffer_reset(&cmd_buffer->vk);'''
+CBC_RESET_NEW = '''   vk_command_buffer_reset(&cmd_buffer->vk);
+   cmd_buffer->fidebook_client_target = NULL;'''
+
+CBC_BEGIN_CB_OLD = '''   vk_command_buffer_begin(&cmd_buffer->vk, pBeginInfo);'''
+CBC_BEGIN_CB_NEW = '''   vk_command_buffer_begin(&cmd_buffer->vk, pBeginInfo);
+   cmd_buffer->fidebook_client_target = NULL;'''
+
+CBC_BEGIN_RENDER_OLD = '''   VK_FROM_HANDLE(radv_cmd_buffer, cmd_buffer, commandBuffer);
+
+   /* From the Vulkan spec 1.4.358:'''
+CBC_BEGIN_RENDER_NEW = '''   VK_FROM_HANDLE(radv_cmd_buffer, cmd_buffer, commandBuffer);
+#if DETECT_OS_ANDROID
+   if (pRenderingInfo && pRenderingInfo->colorAttachmentCount > 0 &&
+       pRenderingInfo->pColorAttachments[0].imageView != VK_NULL_HANDLE) {
+      VK_FROM_HANDLE(radv_image_view, fb_iv, pRenderingInfo->pColorAttachments[0].imageView);
+      if (fb_iv && fb_iv->image && fb_iv->image->fidebook_tag == 3u)
+         cmd_buffer->fidebook_client_target = fb_iv->image;
+   }
+#endif
+
+   /* From the Vulkan spec 1.4.358:'''
+
+DSC_P = 'src/amd/vulkan/radv_descriptor_set.c'
+DSC_OLD = '''   radv_update_descriptor_sets_impl(device, NULL, VK_NULL_HANDLE, descriptorWriteCount, pDescriptorWrites,
+                                    descriptorCopyCount, pDescriptorCopies);'''
+DSC_NEW = '''#if DETECT_OS_ANDROID
+   extern void fidebook_glass_note_sampled_image(struct radv_device *device, struct radv_image *image);
+   for (uint32_t fb_i = 0; fb_i < descriptorWriteCount; fb_i++) {
+      const VkWriteDescriptorSet *fb_w = &pDescriptorWrites[fb_i];
+      if ((fb_w->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
+           fb_w->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) && fb_w->pImageInfo) {
+         for (uint32_t fb_j = 0; fb_j < fb_w->descriptorCount; fb_j++) {
+            if (fb_w->pImageInfo[fb_j].imageView != VK_NULL_HANDLE) {
+               VK_FROM_HANDLE(radv_image_view, fb_iv, fb_w->pImageInfo[fb_j].imageView);
+               if (fb_iv && fb_iv->image && fb_iv->image->fidebook_tag)
+                  fidebook_glass_note_sampled_image(device, fb_iv->image);
+            }
+         }
+      }
+   }
+#endif
+   radv_update_descriptor_sets_impl(device, NULL, VK_NULL_HANDLE, descriptorWriteCount, pDescriptorWrites,
+                                    descriptorCopyCount, pDescriptorCopies);'''
 
 TMZ_P = 'src/amd/vulkan/radv_physical_device.c'
 TMZ_OLD = '''bool
@@ -228,9 +354,18 @@ def patch_once(path, old, new, previous=None):
 patch_once(P, OLD, NEW, PREV_GBOS)
 patch_once(P, ANB_USAGE_OLD, ANB_USAGE_NEW)
 patch_once(P, WSI_USAGE_OLD, WSI_USAGE_NEW)
+patch_once(P, AHB_IMPORT_OLD, AHB_IMPORT_NEW)
 patch_once(P, MBLUR_INC_OLD, MBLUR_INC_NEW)
-patch_once(DH_P, DH_OLD, DH_NEW)
+patch_once(DH_P, DH_OLD, DH_NEW, DH_PREV)
 patch_once(DC_P, DC_OLD, DC_NEW)
+patch_once(IH_P, IH_OLD, IH_NEW)
+patch_once(IC_P, IC_CREATE_OLD, IC_CREATE_NEW)
+patch_once(IC_P, IC_DESTROY_OLD, IC_DESTROY_NEW)
+patch_once(CBH_P, CBH_OLD, CBH_NEW)
+patch_once(CBC_P, CBC_RESET_OLD, CBC_RESET_NEW)
+patch_once(CBC_P, CBC_BEGIN_CB_OLD, CBC_BEGIN_CB_NEW)
+patch_once(CBC_P, CBC_BEGIN_RENDER_OLD, CBC_BEGIN_RENDER_NEW)
+patch_once(DSC_P, DSC_OLD, DSC_NEW)
 patch_once(TMZ_P, TMZ_OLD, TMZ_NEW, TMZ_PREVIOUS)
 patch_once(TMZ_P, GFX_QCOUNT_OLD, GFX_QCOUNT_NEW)
 patch_once(QH_P, QH_OLD, QH_NEW)

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# FideBookOS 1.0 Stable System, GPU, Desktop UI, Wallpaper, Storage & RAM Optimizer
+# FideBookOS 1.25 System, GPU, Liquid Glass, Desktop UI, Wallpaper, Storage & RAM Optimizer
 
 sleep 3
 
@@ -67,16 +67,38 @@ setprop log.tag.drmhwc WARN
 setprop persist.log.tag.drmhwc WARN
 
 # ==============================================================================
-# 2. FIDEBOOKOS BRANDING OVERLAYS, WALLPAPER, BLURS & DESKTOP UI FEATURES
+# 2. FIDEBOOKOS 1.25 BRANDING OVERLAYS, LIQUID GLASS, WALLPAPER & DESKTOP UI
 # ==============================================================================
+mkdir -p -m 0777 /data/local /data/local/tmp /data/local/tmp/fidebook_oobe 2>/dev/null
+chmod 0777 /data/local /data/local/tmp/fidebook_oobe 2>/dev/null
+chmod 01777 /data/local/tmp 2>/dev/null
+
 # Ensure FideBookOS Dock ("F" icon) and Settings branding RRO overlays are active for all users
 for ov in org.fidebookos.launcher.overlay org.fidebookos.settings.overlay; do
     cmd overlay enable --user 0 "$ov" 2>/dev/null
     cmd overlay enable --user 10 "$ov" 2>/dev/null
 done
 
+# Apply FideBookOS 1.25 Liquid Glass RROs (Taskbar, Control Center & App Menu) matching user preference
+LG_PROP=$(getprop persist.fidebook.liquid_glass)
+if [ "$(getprop ro.fidebook.software_rendering)" = 1 ] || [ "$LG_PROP" = "0" ] || [ "$LG_PROP" = "off" ]; then
+    for ov in org.fidebookos.glass.framework org.fidebookos.glass.launcher org.fidebookos.glass.systemui; do
+        cmd overlay disable --user 0 "$ov" 2>/dev/null
+        cmd overlay disable --user 10 "$ov" 2>/dev/null
+    done
+else
+    for ov in org.fidebookos.glass.framework org.fidebookos.glass.launcher org.fidebookos.glass.systemui; do
+        cmd overlay enable --user 0 "$ov" 2>/dev/null
+        cmd overlay enable --user 10 "$ov" 2>/dev/null
+    done
+fi
+
 # Install default FideBookOS Google-Gradient Silk Wallpaper once per /data (preserves user changes later)
 WP=/postinstall/fidebook/branding/wallpaper.jpg
+if [ -f "$WP" ]; then
+    cp "$WP" /data/local/tmp/fidebook_wallpaper.jpg 2>/dev/null
+    chmod 0644 /data/local/tmp/fidebook_wallpaper.jpg 2>/dev/null
+fi
 if [ -f "$WP" ] && [ "$(getprop persist.fidebook.wallpaper_set)" != 1 ]; then
     for u in 0 10; do
         if [ -d "/data/system/users/$u" ]; then

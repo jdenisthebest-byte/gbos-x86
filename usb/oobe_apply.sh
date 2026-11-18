@@ -1,7 +1,9 @@
 #!/system/bin/sh
-# oobe_apply.sh [--watch]: Applies settings chosen in the Material 3 FideBook Setup Wizard
-# (org.fidebookos.setup) as root and enforces strict first-boot-only execution across
-# /data/misc, persistent Android properties, PackageManager component state, and fidebook.cfg.
+# oobe_apply.sh [--boot|--watch|--fx]:
+#   - Applies settings chosen in the Material 3 FideBook Setup Wizard (org.fidebookos.setup)
+#     and enforces strict first-boot-only execution.
+#   - Applies live Liquid Glass & Motion Blur toggles from Android Settings
+#     (org.fidebookos.settings.visual -> --fx) with zero reboot required.
 
 OOBE_DIR="${FIDEBOOK_OOBE_DIR:-/data/local/tmp/fidebook_oobe}"
 DONE_FILE="${FIDEBOOK_OOBE_DONE:-/data/local/tmp/.fidebook_oobe_done}"
@@ -11,6 +13,65 @@ PERSIST_CFG="${FIDEBOOK_PERSIST_CFG:-/postinstall/fidebook/fidebook.cfg}"
 SETUP_APK="${FIDEBOOK_SETUP_APK:-/postinstall/fidebook/branding/app/FideBookSetup.apk}"
 SETUP_TMP_APK="${FIDEBOOK_SETUP_TMP_APK:-/data/local/tmp/FideBookSetup.apk}"
 
+upsert_cfg_key() { # $1=KEY $2=VALUE
+  [ -f "$PERSIST_CFG" ] && [ -w "$PERSIST_CFG" ] || return 0
+  if grep -q "^#*$1=" "$PERSIST_CFG" 2>/dev/null; then
+    sed -i "s|^#*$1=.*|$1=$2|" "$PERSIST_CFG" 2>/dev/null || true
+  else
+    echo "$1=$2" >> "$PERSIST_CFG" 2>/dev/null || true
+  fi
+}
+
+apply_liquid_glass_rros() { # $1=1|0
+  if [ "$1" = "0" ] || [ "$1" = "off" ] || [ "$1" = "false" ]; then
+    setprop persist.fidebook.liquid_glass 0 2>/dev/null || true
+    for _ov in org.fidebookos.glass.framework org.fidebookos.glass.launcher org.fidebookos.glass.systemui; do
+      cmd overlay disable --user 0 "$_ov" >/dev/null 2>&1 || true
+      cmd overlay disable --user 10 "$_ov" >/dev/null 2>&1 || true
+    done
+  else
+    setprop persist.fidebook.liquid_glass 1 2>/dev/null || true
+    for _ov in org.fidebookos.glass.framework org.fidebookos.glass.launcher org.fidebookos.glass.systemui; do
+      cmd overlay enable --user 0 "$_ov" >/dev/null 2>&1 || true
+      cmd overlay enable --user 10 "$_ov" >/dev/null 2>&1 || true
+    done
+  fi
+}
+
+apply_live_fx() {
+  [ -f "$OOBE_DIR/fx.trigger" ] || return 0
+  rm -f "$OOBE_DIR/fx.trigger" 2>/dev/null || true
+  [ -f "$OOBE_DIR/fx.cmd" ] || return 0
+
+  _lg=$(sed -n 's/^LIQUID_GLASS=\([01a-z]*\).*/\1/p' "$OOBE_DIR/fx.cmd" | head -n 1)
+  _lv=$(sed -n 's/^LIQUID_GLASS_LEVEL=\([123]\).*/\1/p' "$OOBE_DIR/fx.cmd" | head -n 1)
+  _mb=$(sed -n 's/^MOTION_BLUR=\([a-z0-9]*\).*/\1/p' "$OOBE_DIR/fx.cmd" | head -n 1)
+
+  case "$_lv" in
+    1|2|3)
+      setprop persist.fidebook.liquid_glass_level "$_lv" 2>/dev/null || true
+      upsert_cfg_key LIQUID_GLASS_LEVEL "$_lv"
+      ;;
+  esac
+  case "$_lg" in
+    0|off|false)
+      apply_liquid_glass_rros 0
+      upsert_cfg_key LIQUID_GLASS 0
+      ;;
+    1|on|true)
+      apply_liquid_glass_rros 1
+      upsert_cfg_key LIQUID_GLASS 1
+      ;;
+  esac
+  case "$_mb" in
+    ui|all|off|0)
+      setprop persist.fidebook.motion_blur "$_mb" 2>/dev/null || true
+      upsert_cfg_key MOTION_BLUR "$_mb"
+      ;;
+  esac
+  sync 2>/dev/null || true
+}
+
 mark_never_again() {
   setprop persist.sys.fidebook.oobe_done 1 2>/dev/null || true
   mkdir -p "$(dirname "$MISC_DONE")" 2>/dev/null || true
@@ -18,34 +79,26 @@ mark_never_again() {
   : > "$FIRST_BOOT_STAMP" 2>/dev/null || true
   : > "$DONE_FILE" 2>/dev/null || true
   chmod 0644 "$DONE_FILE" "$MISC_DONE" "$FIRST_BOOT_STAMP" 2>/dev/null || true
-  if [ -f "$PERSIST_CFG" ] && [ -w "$PERSIST_CFG" ]; then
-    if grep -q '^#*OOBE_SETUP=' "$PERSIST_CFG" 2>/dev/null; then
-      sed -i 's|^#*OOBE_SETUP=.*|OOBE_SETUP=0|' "$PERSIST_CFG" 2>/dev/null || true
-    else
-      echo "OOBE_SETUP=0" >> "$PERSIST_CFG" 2>/dev/null || true
-    fi
-    sync 2>/dev/null || true
-  fi
+  upsert_cfg_key OOBE_SETUP 0
+  sync 2>/dev/null || true
 }
 
 check_started() {
   if [ -f "$OOBE_DIR/started.flag" ]; then
     rm -f "$OOBE_DIR/started.flag"
-    mkdir -p "$(dirname "$FIRST_BOOT_STAMP")" 2>/dev/null || true
-    : > "$FIRST_BOOT_STAMP" 2>/dev/null || true
-    chmod 0644 "$FIRST_BOOT_STAMP" 2>/dev/null || true
-    if [ -f "$PERSIST_CFG" ] && [ -w "$PERSIST_CFG" ]; then
-      if grep -q '^#*OOBE_SETUP=' "$PERSIST_CFG" 2>/dev/null; then
-        sed -i 's|^#*OOBE_SETUP=.*|OOBE_SETUP=0|' "$PERSIST_CFG" 2>/dev/null || true
-      else
-        echo "OOBE_SETUP=0" >> "$PERSIST_CFG" 2>/dev/null || true
-      fi
+    # Confirm SetupActivity stayed alive past initialization (or already completed) before locking stamp
+    if [ "${FIDEBOOK_SKIP_PID_CHECK:-0}" = "1" ] || [ -f "$OOBE_DIR/done.flag" ] || pidof org.fidebookos.setup >/dev/null 2>&1; then
+      mkdir -p "$(dirname "$FIRST_BOOT_STAMP")" 2>/dev/null || true
+      : > "$FIRST_BOOT_STAMP" 2>/dev/null || true
+      chmod 0644 "$FIRST_BOOT_STAMP" 2>/dev/null || true
+      upsert_cfg_key OOBE_SETUP 0
       sync 2>/dev/null || true
     fi
   fi
 }
 
 apply_once() {
+  [ -f "$OOBE_DIR/fx.trigger" ] && apply_live_fx
   check_started
   if [ -f "$OOBE_DIR/done.flag" ] && [ ! -f "$OOBE_DIR/apply.trigger" ]; then
     rm -f "$OOBE_DIR/done.flag"
@@ -60,6 +113,7 @@ apply_once() {
   [ -f "$OOBE_DIR/config.env" ] || return 0
 
   _dev=$(sed -n 's/^DEVICE_NAME="\([^"]*\)".*/\1/p' "$OOBE_DIR/config.env" | head -n 1 | tr -cd 'A-Za-z0-9 _.-')
+  _lg=$(sed -n 's/^LIQUID_GLASS=\([01]\).*/\1/p' "$OOBE_DIR/config.env" | head -n 1)
   _mb=$(sed -n 's/^MOTION_BLUR=\([a-z0-9]*\).*/\1/p' "$OOBE_DIR/config.env" | head -n 1)
   _dark=$(sed -n 's/^DARK_MODE=\([a-z]*\).*/\1/p' "$OOBE_DIR/config.env" | head -n 1)
   _dpi=$(sed -n 's/^DENSITY=\([0-9]*\).*/\1/p' "$OOBE_DIR/config.env" | head -n 1)
@@ -68,6 +122,9 @@ apply_once() {
 
   [ -n "$_dev" ] || _dev="FideBook"
 
+  case "$_lg" in
+    0|1) apply_liquid_glass_rros "$_lg" ;;
+  esac
   case "$_mb" in
     ui|all|off) setprop persist.fidebook.motion_blur "$_mb" 2>/dev/null ;;
   esac
@@ -89,12 +146,11 @@ apply_once() {
         ;;
     esac
 
-    if [ -f "$PERSIST_CFG" ] && [ -w "$PERSIST_CFG" ]; then
-      sed -i "s|^#*DEVICE_MODEL=.*|DEVICE_MODEL=\"$_dev\"|" "$PERSIST_CFG" 2>/dev/null || true
-      case "$_mb" in ui|all|off) sed -i "s|^#*MOTION_BLUR=.*|MOTION_BLUR=$_mb|" "$PERSIST_CFG" 2>/dev/null || true ;; esac
-      case "$_dpi" in [0-9][0-9][0-9]) sed -i "s|^#*DENSITY=.*|DENSITY=$_dpi|" "$PERSIST_CFG" 2>/dev/null || true ;; esac
-      case "$_tp" in 0|1) sed -i "s|^#*TOUCHPAD_FLICK=.*|TOUCHPAD_FLICK=$_tp|" "$PERSIST_CFG" 2>/dev/null || true ;; esac
-    fi
+    upsert_cfg_key DEVICE_MODEL "\"$_dev\""
+    case "$_lg" in 0|1) upsert_cfg_key LIQUID_GLASS "$_lg" ;; esac
+    case "$_mb" in ui|all|off) upsert_cfg_key MOTION_BLUR "$_mb" ;; esac
+    case "$_dpi" in [0-9][0-9][0-9]) upsert_cfg_key DENSITY "$_dpi" ;; esac
+    case "$_tp" in 0|1) upsert_cfg_key TOUCHPAD_FLICK "$_tp" ;; esac
 
     mark_never_again
     pm disable --user 0 org.fidebookos.setup/.SetupActivity >/dev/null 2>&1 || true
@@ -104,8 +160,19 @@ apply_once() {
   return 0
 }
 
-if [ "${1:-}" = "--boot" ]; then
+if [ "${1:-}" = "--fx" ]; then
+  apply_live_fx
+  exit 0
+elif [ "${1:-}" = "--boot" ]; then
   _want_oobe="${2:-1}"
+  mkdir -p -m 0777 /data/local /data/local/tmp "$OOBE_DIR" 2>/dev/null || true
+  chmod 0777 /data/local "$OOBE_DIR" 2>/dev/null || true
+  chmod 01777 /data/local/tmp 2>/dev/null || true
+  if [ -f /postinstall/fidebook/branding/wallpaper.jpg ] && [ ! -f /data/local/tmp/fidebook_wallpaper.jpg ]; then
+    cp /postinstall/fidebook/branding/wallpaper.jpg /data/local/tmp/fidebook_wallpaper.jpg 2>/dev/null || true
+    chmod 0644 /data/local/tmp/fidebook_wallpaper.jpg 2>/dev/null || true
+  fi
+
   sleep 1
   settings put --user 0 secure user_setup_complete 1 2>/dev/null
   settings put --user 10 secure user_setup_complete 1 2>/dev/null
@@ -128,19 +195,22 @@ if [ "${1:-}" = "--boot" ]; then
      && [ ! -f "$FIRST_BOOT_STAMP" ] \
      && [ ! -f "$DONE_FILE" ] \
      && [ ! -f "$OOBE_DIR/done.flag" ]; then
-    if [ -f "$SETUP_APK" ] && ! pm path org.fidebookos.setup >/dev/null 2>&1; then
+    if [ -f "$SETUP_APK" ]; then
+      pm uninstall org.fidebookos.setup >/dev/null 2>&1 || true
       cp "$SETUP_APK" "$SETUP_TMP_APK" 2>/dev/null && chmod 0644 "$SETUP_TMP_APK" 2>/dev/null
       pm install -r "$SETUP_TMP_APK" >/dev/null 2>&1 || true
       rm -f "$SETUP_TMP_APK" 2>/dev/null || true
     fi
     sleep 1
-    am start --windowingMode 1 -a android.intent.action.MAIN -n org.fidebookos.setup/.SetupActivity >/dev/null 2>&1 \
+    am start --user 10 --windowingMode 1 -a android.intent.action.MAIN -n org.fidebookos.setup/.SetupActivity >/dev/null 2>&1 \
+      || am start --windowingMode 1 -a android.intent.action.MAIN -n org.fidebookos.setup/.SetupActivity >/dev/null 2>&1 \
       || am start -n org.fidebookos.setup/.SetupActivity >/dev/null 2>&1 || true
   fi
   exit 0
 elif [ "${1:-}" = "--watch" ]; then
-  mkdir -p -m 0777 "$OOBE_DIR" 2>/dev/null
-  chmod 0777 "$OOBE_DIR" 2>/dev/null
+  mkdir -p -m 0777 /data/local /data/local/tmp "$OOBE_DIR" 2>/dev/null
+  chmod 0777 /data/local "$OOBE_DIR" 2>/dev/null
+  chmod 01777 /data/local/tmp 2>/dev/null
   _ticks=0
   while [ ! -f "$DONE_FILE" ] && [ ! -f "$MISC_DONE" ] && [ "$_ticks" -lt 3600 ]; do
     apply_once || true

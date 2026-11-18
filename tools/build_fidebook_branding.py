@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
-"""Generate FideBookOS visual branding assets, 60 FPS motion-blur bootanimation.zip,
-embedded C RGBA logo header for the graphical installer, and signed Android RRO
-overlay APKs (replacing the Dock Google "G" and Settings icons with the Google-gradient "F").
+"""Generate FideBookOS 1.25 visual branding assets, 60 FPS motion-blur bootanimation.zip,
+embedded C RGBA logo header for the graphical installer, and signed Android RRO overlay APKs:
+  1. Static branding RROs (isStatic=true, priority=9999):
+       - FideBookLauncherOverlay.apk (replaces Dock Google "G" with 4-color Google-gradient "F")
+       - FideBookSettingsOverlay.apk (replaces Settings About/Google emblems across all DPIs & sw600dp)
+  2. Live-toggleable Liquid Glass RROs (mutable isStatic=false, priority=9999):
+       - FideBookGlassFrameworkOverlay.apk (Control Center & Shade glass panel carrier + GPU blur unlock)
+       - FideBookGlassLauncherOverlay.apk  (Taskbar & App Menu Liquid Glass carrier + crystal rim stroke)
+       - FideBookGlassSystemUIOverlay.apk  (Control Center blurred shade + 26dp rounded glass radii)
 
 Note: Uses a transient ephemeral signing key in /tmp during APK packaging so no private keys
 are ever stored in the repository.
@@ -11,14 +17,13 @@ import hashlib
 import io
 import math
 import os
-import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 import zipfile
 from pathlib import Path
-from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 REPO = Path(__file__).resolve().parent.parent
 OUT_DIR = REPO / "usb" / "branding"
@@ -38,20 +43,20 @@ def load_or_draw_google_f(size=512):
     """Extract clean transparent RGBA Google-gradient 'F' icon from generated artwork
     (or render high-precision vector fallback if building on another machine)."""
     src_img = None
+    chosen_p = None
     for p in SRC_LOGO_CANDIDATES:
         if p.exists():
             src_img = Image.open(p).convert("RGB")
+            chosen_p = p
             break
 
     if src_img is not None:
-        # Save clean lossless source copy inside usb/branding so future rebuilds are self-contained
         OUT_DIR.mkdir(parents=True, exist_ok=True)
-        if p != OUT_DIR / "fidebookos-logo-source.png":
+        if chosen_p != OUT_DIR / "fidebookos-logo-source.png":
             src_img.resize((512, 512), Image.Resampling.LANCZOS).save(OUT_DIR / "fidebookos-logo-source.png")
         im = src_img.resize((size * 2, size * 2), Image.Resampling.LANCZOS)
         px = im.load()
         w, h = im.size
-        # Sample corner obsidian background color (~#07090F)
         bg_r, bg_g, bg_b = px[8, 8]
         alpha = Image.new("L", (w, h), 0)
         apx = alpha.load()
@@ -69,7 +74,6 @@ def load_or_draw_google_f(size=512):
                     a = int((dist - 18) * 255 / 28)
                 apx[x, y] = a
                 if a > 0:
-                    # Unpremultiply dark fringe for crisp anti-aliased edge on any taskbar background
                     scale = 255.0 / max(a, 64)
                     nr = min(255, max(0, int((r - bg_r * (1.0 - a / 255.0)) * min(scale, 1.35))))
                     ng = min(255, max(0, int((g - bg_g * (1.0 - a / 255.0)) * min(scale, 1.35))))
@@ -77,7 +81,6 @@ def load_or_draw_google_f(size=512):
                     opx[x, y] = (nr, ng, nb)
         alpha = alpha.filter(ImageFilter.GaussianBlur(radius=1.0))
         rgba = Image.merge("RGBA", (*rgb_out.split(), alpha))
-        # Crop tight to bounding box and center cleanly with 10% breathing margin
         bbox = rgba.getbbox()
         if bbox:
             cropped = rgba.crop(bbox)
@@ -89,7 +92,6 @@ def load_or_draw_google_f(size=512):
             canvas.paste(cropped, ((size - target_w) // 2, (size - target_h) // 2), cropped)
             return canvas
 
-    # Procedural supersampled Google-gradient rounded "F" fallback
     ss = size * 4
     mask = Image.new("L", (ss, ss), 0)
     md = ImageDraw.Draw(mask)
@@ -103,7 +105,6 @@ def load_or_draw_google_f(size=512):
     md.rounded_rectangle([rx0, mid_y, int(ss * 0.68), mid_y + bar_h], radius=rad, fill=255)
     grad = Image.new("RGB", (ss, ss))
     gd = ImageDraw.Draw(grad)
-    # 4-corner Google colors blurred into smooth mesh
     gd.rectangle([0, 0, ss // 2, ss // 2], fill=(66, 133, 244))
     gd.rectangle([ss // 2, 0, ss, ss // 2], fill=(234, 67, 53))
     gd.rectangle([ss // 2, ss // 2, ss, ss], fill=(251, 188, 5))
@@ -138,7 +139,6 @@ def directional_motion_blur(img, dx, dy, samples=9):
         ox = int(round(dx * t))
         oy = int(round(dy * t))
         shifted = ImageChops.offset(img, ox, oy)
-        # Clear wrap-around edges
         d = ImageDraw.Draw(shifted)
         w, h = shifted.size
         if ox > 0:
@@ -166,11 +166,8 @@ def build_bootanimation(logo_rgba, out_zip):
     BG = (7, 9, 15)
     logo_sz = 236
     logo = logo_rgba.resize((logo_sz, logo_sz), Image.Resampling.LANCZOS)
-
-    # Pre-render soft Google multi-color ambient aura behind the "F"
     aura_base = logo.resize((360, 360), Image.Resampling.BILINEAR).filter(ImageFilter.GaussianBlur(radius=52))
 
-    # Pre-render crisp "FideBookOS" wordmark layer
     font_brand = pick_font(54, bold=True)
     word_layer = Image.new("RGBA", (640, 96), (0, 0, 0, 0))
     wd = ImageDraw.Draw(word_layer)
@@ -179,7 +176,6 @@ def build_bootanimation(logo_rgba, out_zip):
     tw, th = tb[2] - tb[0], tb[3] - tb[1]
     tx = (640 - tw) // 2
     ty = (96 - th) // 2 - tb[1]
-    # Crisp porcelain white "FideBook" + subtle Google-blue tint on "OS"
     prefix = "FideBook"
     suffix = "OS"
     pb = wd.textbbox((0, 0), prefix, font=font_brand)
@@ -191,19 +187,17 @@ def build_bootanimation(logo_rgba, out_zip):
     word_y = cy + logo_sz // 2 + 28
 
     streaks = [
-        ((-520, -240), (66, 133, 244)),   # Google Blue
-        ((520, -220),  (234, 67, 53)),    # Google Red
-        ((480, 220),   (251, 188, 5)),    # Google Yellow
-        ((-480, 240),  (52, 168, 83)),    # Google Green
+        ((-520, -240), (66, 133, 244)),
+        ((520, -220),  (234, 67, 53)),
+        ((480, 220),   (251, 188, 5)),
+        ((-480, 240),  (52, 168, 83)),
     ]
 
     frames_part0 = []
-    N0 = 60  # 1.0s @ 60fps
+    N0 = 60
     for i in range(N0):
         u = i / (N0 - 1)
         frame = Image.new("RGB", (W, H), BG)
-
-        # 1. Motion-blurred Google color streaks converging (u in 0..0.62)
         if u < 0.68:
             su = min(1.0, u / 0.56)
             ease = 1.0 - pow(1.0 - su, 3.2)
@@ -220,7 +214,6 @@ def build_bootanimation(logo_rgba, out_zip):
             streak_layer = directional_motion_blur(streak_layer, vel, vel * 0.42, samples=7)
             frame.paste(streak_layer, (0, 0), streak_layer)
 
-        # 2. Logo materializing with spring scale + directional motion blur damping
         if u >= 0.22:
             lu = min(1.0, (u - 0.22) / 0.58)
             spring = 1.0 - math.exp(-5.5 * lu) * math.cos(5.2 * lu)
@@ -240,14 +233,12 @@ def build_bootanimation(logo_rgba, out_zip):
                 tmp = directional_motion_blur(tmp, blur_amt, 0.0, samples=7)
                 frame.paste(tmp, (cx - lw // 2 - pad, cy - lh // 2 - pad), tmp)
             else:
-                # Aura glow
                 aura_op = min(0.58, lu * 0.58)
                 aura_cur = aura_base.copy()
                 aura_cur.putalpha(aura_cur.getchannel("A").point(lambda v, f=aura_op: int(v * f)))
                 frame.paste(aura_cur, (cx - 180, cy - 180), aura_cur)
                 frame.paste(cur_logo, (cx - lw // 2, cy - lh // 2), cur_logo)
 
-        # 3. Wordmark "FideBookOS" sliding in with horizontal motion blur
         if u >= 0.42:
             wu = min(1.0, (u - 0.42) / 0.52)
             wease = 1.0 - pow(1.0 - wu, 3.0)
@@ -263,7 +254,6 @@ def build_bootanimation(logo_rgba, out_zip):
         frame.save(buf, format="PNG", compress_level=1)
         frames_part0.append(buf.getvalue())
 
-    # Part 1: 60-frame seamless 60 FPS breathing aura + shimmer loop
     frames_part1 = []
     N1 = 60
     for i in range(N1):
@@ -276,7 +266,6 @@ def build_bootanimation(logo_rgba, out_zip):
         frame.paste(logo, (cx - logo_sz // 2, cy - logo_sz // 2), logo)
         frame.paste(word_layer, (cx - 320, word_y), word_layer)
 
-        # Subtle 4-color Google loading pill bar beneath wordmark with motion-blurred comet
         bar_w, bar_h = 180, 4
         bx0 = cx - bar_w // 2
         by0 = word_y + 84
@@ -310,7 +299,7 @@ def build_bootanimation(logo_rgba, out_zip):
 
 
 def write_c_logo_header(logo_rgba, out_h):
-    """Export 72x72 premultiplied-ready RGBA array for the static graphical installer (fidebook-gui)."""
+    """Export 72x72 RGBA array for the static graphical installer (fidebook-gui)."""
     im = logo_rgba.resize((72, 72), Image.Resampling.LANCZOS)
     raw = im.tobytes()
     lines = [
@@ -330,8 +319,20 @@ def write_c_logo_header(logo_rgba, out_h):
 
 
 # ---------------------------------------------------------------------------
-# Binary AXML + resources.arsc + APK Signature Scheme v2/v1 RRO Builder
+# Binary AXML + Multi-Type/Multi-Config resources.arsc + APK v2/v1 Signer
 # ---------------------------------------------------------------------------
+
+TYPE_STRING = 0x03
+TYPE_DIMENSION = 0x05
+TYPE_INT_DEC = 0x10
+TYPE_BOOL = 0x12
+TYPE_COLOR_ARGB8 = 0x1C
+
+CONFIG_DENSITY = 0x0100
+CONFIG_UI_MODE = 0x0200
+CONFIG_VERSION = 0x0400
+CONFIG_SMALLEST_SCREEN_SIZE = 0x0800
+
 
 def encode_utf16_string_pool(strings):
     """Build a valid Android ResStringPool (UTF-16LE, RES_STRING_POOL_TYPE = 0x0001)."""
@@ -353,22 +354,60 @@ def encode_utf16_string_pool(strings):
     total_size = strings_start + len(str_data)
     hdr = struct.pack(
         "<HHIIIIII",
-        0x0001,        # RES_STRING_POOL_TYPE
+        0x0001,
         hdr_size,
         total_size,
         len(strings),
-        0,             # styleCount
-        0,             # flags (UTF-16)
+        0,
+        0,
         strings_start,
-        0,             # stylesStart
+        0,
     )
     return hdr + b"".join(struct.pack("<I", o) for o in offsets) + str_data
 
 
-def build_rro_manifest_axml(package_name, target_package, label, priority=9999):
-    """Build binary AndroidManifest.xml for a static high-priority RRO overlay."""
+def make_res_config(density=0, sdk=0, ui_mode=0, sw_dp=0):
+    """Build exact 64-byte Android ResTable_config matching AOSP ResourceTypes.h offsets:
+      - size:                   offset 0  (uint32 = 64)
+      - density:                offset 14 (uint16: 0=default, 160..480=mdpi..xxhdpi, 0xFFFE=anydpi)
+      - sdkVersion:             offset 24 (uint16)
+      - uiMode:                 offset 29 (uint8:  0x00=default, 0x20=UI_MODE_NIGHT_YES)
+      - smallestScreenWidthDp:  offset 30 (uint16: e.g. 600 for sw600dp)
+    """
+    cfg = bytearray(64)
+    struct.pack_into("<I", cfg, 0, 64)
+    struct.pack_into("<H", cfg, 14, density & 0xFFFF)
+    struct.pack_into("<H", cfg, 24, sdk & 0xFFFF)
+    cfg[29] = ui_mode & 0xFF
+    struct.pack_into("<H", cfg, 30, sw_dp & 0xFFFF)
+    return bytes(cfg)
+
+
+def val_bool(v):
+    return (TYPE_BOOL, 0xFFFFFFFF if v else 0)
+
+
+def val_color(argb_u32):
+    return (TYPE_COLOR_ARGB8, argb_u32 & 0xFFFFFFFF)
+
+
+def val_dp(dp_float):
+    """Encode dimension in COMPLEX_UNIT_DIP (1)."""
+    if abs(dp_float - round(dp_float)) < 1e-4:
+        # COMPLEX_RADIX_23p0 = 0
+        return (TYPE_DIMENSION, ((int(round(dp_float)) & 0xFFFFFF) << 8) | 0x01)
+    # COMPLEX_RADIX_16p7 = 1 (scale by 128)
+    mant = int(round(dp_float * 128.0)) & 0xFFFFFF
+    return (TYPE_DIMENSION, (mant << 8) | (1 << 4) | 0x01)
+
+
+def val_file(rel_path):
+    return (TYPE_STRING, rel_path)
+
+
+def build_rro_manifest_axml(package_name, target_package, label, priority=9999, is_static=True):
+    """Build binary AndroidManifest.xml for static or live-toggleable RRO overlays."""
     ANDROID_NS = "http://schemas.android.com/apk/res/android"
-    # Android resource IDs for manifest attributes MUST sit at exact indices in the ResXMLResourceMap
     attr_defs = [
         ("label", 0x01010001),
         ("hasCode", 0x0101000c),
@@ -386,7 +425,7 @@ def build_rro_manifest_axml(package_name, target_package, label, priority=9999):
         "manifest",
         "package",
         package_name,
-        "1.0",
+        "1.25",
         "uses-sdk",
         "overlay",
         "application",
@@ -408,8 +447,6 @@ def build_rro_manifest_axml(package_name, target_package, label, priority=9999):
         return struct.pack("<HHIIII", 0x0101, 16, 24, line, 0xFFFFFFFF, idx[prefix]) + struct.pack("<I", idx[uri])
 
     def start_elem(name, attrs, line=1):
-        # attrs: list of (ns_str_or_None, name_str, raw_str_or_None, dtype, dval)
-        # Android requires attributes sorted by resource ID first, then unmapped attributes!
         body = b""
         for ans, aname, raw, dtype, dval in attrs:
             ns_i = idx[ans] if ans is not None else -1
@@ -427,9 +464,12 @@ def build_rro_manifest_axml(package_name, target_package, label, priority=9999):
     def end_elem(name, line=1):
         return struct.pack("<HHIIIii", 0x0103, 16, 24, line, 0xFFFFFFFF, -1, idx[name])
 
-    TYPE_STRING = 0x03
-    TYPE_INT_DEC = 0x10
-    TYPE_BOOL = 0x12
+    overlay_attrs = [
+        (ANDROID_NS, "priority", None, TYPE_INT_DEC, priority),
+        (ANDROID_NS, "targetPackage", target_package, TYPE_STRING, idx[target_package]),
+    ]
+    if is_static:
+        overlay_attrs.append((ANDROID_NS, "isStatic", None, TYPE_BOOL, 0xFFFFFFFF))
 
     chunks = [
         spool,
@@ -438,8 +478,8 @@ def build_rro_manifest_axml(package_name, target_package, label, priority=9999):
         start_elem(
             "manifest",
             [
-                (ANDROID_NS, "versionCode", None, TYPE_INT_DEC, 100),
-                (ANDROID_NS, "versionName", "1.0", TYPE_STRING, idx["1.0"]),
+                (ANDROID_NS, "versionCode", None, TYPE_INT_DEC, 125),
+                (ANDROID_NS, "versionName", "1.25", TYPE_STRING, idx["1.25"]),
                 (None, "package", package_name, TYPE_STRING, idx[package_name]),
             ],
             2,
@@ -453,15 +493,7 @@ def build_rro_manifest_axml(package_name, target_package, label, priority=9999):
             3,
         ),
         end_elem("uses-sdk", 3),
-        start_elem(
-            "overlay",
-            [
-                (ANDROID_NS, "priority", None, TYPE_INT_DEC, priority),
-                (ANDROID_NS, "targetPackage", target_package, TYPE_STRING, idx[target_package]),
-                (ANDROID_NS, "isStatic", None, TYPE_BOOL, 0xFFFFFFFF),
-            ],
-            4,
-        ),
+        start_elem("overlay", overlay_attrs, 4),
         end_elem("overlay", 4),
         start_elem(
             "application",
@@ -479,60 +511,86 @@ def build_rro_manifest_axml(package_name, target_package, label, priority=9999):
     return struct.pack("<HHI", 0x0003, 8, 8 + len(payload)) + payload
 
 
-def build_resources_arsc(package_name, drawable_entries):
-    """Build uncompressed ResTable (resources.arsc) mapping drawable names -> PNG file paths in APK."""
-    global_strings = [path for _, path in drawable_entries]
+def build_general_arsc(package_name, type_defs):
+    """Build uncompressed multi-type, multi-config Android ResTable (resources.arsc).
+    type_defs: list of (type_name, key_names, spec_flags, [(cfg_bytes, {key: (dtype, val_or_str)}), ...])
+    """
+    global_strings = []
+    g_idx = {}
+
+    def intern_global(s):
+        if s not in g_idx:
+            g_idx[s] = len(global_strings)
+            global_strings.append(s)
+        return g_idx[s]
+
+    type_names = [tname for tname, _, _, _ in type_defs]
+    all_keys = []
+    key_idx = {}
+    for _, knames, _, cfgs in type_defs:
+        for k in knames:
+            if k not in key_idx:
+                key_idx[k] = len(all_keys)
+                all_keys.append(k)
+        for _, kv in cfgs:
+            for _, (dt, dv) in kv.items():
+                if dt == TYPE_STRING:
+                    intern_global(dv)
+
     g_pool = encode_utf16_string_pool(global_strings)
-    type_pool = encode_utf16_string_pool(["drawable"])
-    key_pool = encode_utf16_string_pool([name for name, _ in drawable_entries])
+    type_pool = encode_utf16_string_pool(type_names)
+    key_pool = encode_utf16_string_pool(all_keys)
 
-    n = len(drawable_entries)
-    # ResTable_typeSpec (0x0202): header 16 bytes + n * uint32 flags (CONFIG_DENSITY = 0x0100)
-    typespec = struct.pack("<HHIBBH", 0x0202, 16, 16 + 4 * n, 1, 0, 0) + struct.pack("<I", n) + (
-        struct.pack("<I", 0x0100) * n
-    )
+    type_chunks = []
+    for t_zero_idx, (_, knames, spec_flags, cfgs) in enumerate(type_defs):
+        tid = t_zero_idx + 1
+        n = len(knames)
+        typespec = (
+            struct.pack("<HHIBBH", 0x0202, 16, 16 + 4 * n, tid, 0, 0)
+            + struct.pack("<I", n)
+            + (struct.pack("<I", spec_flags) * n)
+        )
+        type_chunks.append(typespec)
 
-    # ResTable_config (size = 64 bytes): density = 480 (xxhdpi), sdkVersion = 4
-    cfg = bytearray(64)
-    struct.pack_into("<I", cfg, 0, 64)       # size
-    struct.pack_into("<H", cfg, 10, 480)     # density = 480 (xxhdpi)
-    struct.pack_into("<H", cfg, 16, 4)       # sdkVersion = 4
+        for cfg_bytes, kv in cfgs:
+            assert len(cfg_bytes) == 64
+            type_hdr_sz = 20 + 64
+            entries_start = type_hdr_sz + 4 * n
+            entry_blobs = []
+            entry_offsets = []
+            cur = 0
+            for k in knames:
+                if k not in kv:
+                    entry_offsets.append(0xFFFFFFFF)
+                    continue
+                dt, dv = kv[k]
+                raw_val = g_idx[dv] if dt == TYPE_STRING else (dv & 0xFFFFFFFF)
+                entry_offsets.append(cur)
+                eb = struct.pack("<HHI", 8, 0, key_idx[k]) + struct.pack("<HBBI", 8, 0, dt, raw_val)
+                entry_blobs.append(eb)
+                cur += len(eb)
+            type_total = entries_start + cur
+            tchunk = (
+                struct.pack("<HHIBBHII", 0x0201, type_hdr_sz, type_total, tid, 0, 0, n, entries_start)
+                + cfg_bytes
+                + b"".join(struct.pack("<I", o) for o in entry_offsets)
+                + b"".join(entry_blobs)
+            )
+            type_chunks.append(tchunk)
 
-    # ResTable_type (0x0201): header = 20 + 64 = 84 bytes, followed by n * uint32 entry offsets, then entries
-    type_hdr_sz = 20 + len(cfg)
-    entries_start = type_hdr_sz + 4 * n
-    entry_blobs = []
-    entry_offsets = []
-    cur = 0
-    for i in range(n):
-        entry_offsets.append(cur)
-        # ResTable_entry (8 bytes: size=8, flags=0, key=i) + Res_value (8 bytes: size=8, res0=0, dataType=TYPE_STRING(3), data=i)
-        eb = struct.pack("<HHI", 8, 0, i) + struct.pack("<HBBI", 8, 0, 0x03, i)
-        entry_blobs.append(eb)
-        cur += len(eb)
-    type_total = entries_start + cur
-    type_chunk = (
-        struct.pack("<HHIBBHII", 0x0201, type_hdr_sz, type_total, 1, 0, 0, n, entries_start)
-        + bytes(cfg)
-        + b"".join(struct.pack("<I", o) for o in entry_offsets)
-        + b"".join(entry_blobs)
-    )
-
-    # ResTable_package (0x0200): header size = 288 bytes
     pkg_hdr_sz = 288
     pkg_name_u16 = package_name.encode("utf-16le")[:254].ljust(256, b"\x00")
     type_strs_off = pkg_hdr_sz
     key_strs_off = type_strs_off + len(type_pool)
-    pkg_body = type_pool + key_pool + typespec + type_chunk
+    pkg_body = type_pool + key_pool + b"".join(type_chunks)
     pkg_total = pkg_hdr_sz + len(pkg_body)
     pkg_hdr = (
         struct.pack("<HHI", 0x0200, pkg_hdr_sz, pkg_total)
         + struct.pack("<I", 0x7F)
         + pkg_name_u16
-        + struct.pack("<IIIII", type_strs_off, 1, key_strs_off, n, 0)
+        + struct.pack("<IIIII", type_strs_off, len(type_names), key_strs_off, len(all_keys), 0)
     )
     pkg_chunk = pkg_hdr + pkg_body
-
     table_total = 12 + len(g_pool) + len(pkg_chunk)
     return struct.pack("<HHII", 0x0002, 12, table_total, 1) + g_pool + pkg_chunk
 
@@ -566,8 +624,7 @@ def lp_bytes(b):
 
 def sign_apk_v1_and_v2(entries, out_apk, key_pem, cert_der, cert_pem):
     """Package aligned ZIP (with 4-byte aligned uncompressed resources.arsc), sign with v1 + APK Signature Scheme v2."""
-    # 1. Build v1 META-INF files
-    mf_lines = ["Manifest-Version: 1.0", "Created-By: FideBookOS Builder 1.0", ""]
+    mf_lines = ["Manifest-Version: 1.0", "Created-By: FideBookOS Builder 1.25", ""]
     sf_body_blocks = []
     for name, data, _ in entries:
         d_b64 = base64.b64encode(hashlib.sha256(data).digest()).decode()
@@ -579,7 +636,7 @@ def sign_apk_v1_and_v2(entries, out_apk, key_pem, cert_der, cert_pem):
     manifest_mf = ("\r\n".join(mf_lines).rstrip("\r\n") + "\r\n\r\n").encode()
     mf_main_d = base64.b64encode(hashlib.sha256(manifest_mf).digest()).decode()
     cert_sf = (
-        f"Signature-Version: 1.0\r\nCreated-By: FideBookOS Builder 1.0\r\nSHA-256-Digest-Manifest: {mf_main_d}\r\n\r\n"
+        f"Signature-Version: 1.0\r\nCreated-By: FideBookOS Builder 1.25\r\nSHA-256-Digest-Manifest: {mf_main_d}\r\n\r\n"
         + "".join(sf_body_blocks)
     ).encode()
     cert_rsa = subprocess.check_output(
@@ -596,7 +653,6 @@ def sign_apk_v1_and_v2(entries, out_apk, key_pem, cert_der, cert_pem):
         ("META-INF/CERT.RSA", cert_rsa, zipfile.ZIP_DEFLATED),
     ]
 
-    # 2. Write unsigned ZIP ensuring 4-byte alignment on STORED entries (especially resources.arsc)
     raw_buf = io.BytesIO()
     with zipfile.ZipFile(raw_buf, "w") as zf:
         for name, data, comp in all_entries:
@@ -612,25 +668,21 @@ def sign_apk_v1_and_v2(entries, out_apk, key_pem, cert_der, cert_pem):
             zf.writestr(zi, data)
     zip_bytes = raw_buf.getvalue()
 
-    # Verify resources.arsc data offset % 4 == 0
     with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zcheck:
         for zi in zcheck.infolist():
             if zi.filename == "resources.arsc":
                 data_off = zi.header_offset + 30 + len(zi.filename.encode()) + len(zi.extra)
                 assert data_off % 4 == 0, f"resources.arsc unaligned: {data_off}"
 
-    # 3. Locate EOCD & Central Directory, insert APK Signature Scheme v2 block (0x7109871a)
     eocd_off = zip_bytes.rfind(b"PK\x05\x06")
     assert eocd_off > 0
     cd_size, cd_off = struct.unpack_from("<II", zip_bytes, eocd_off + 12)
     before_cd = zip_bytes[:cd_off]
     cd_bytes = zip_bytes[cd_off:eocd_off]
     eocd_bytes = bytearray(zip_bytes[eocd_off:])
-    # Per APK v2 spec, digest uses EOCD with CD offset set to offset of APK Signing Block (= cd_off)
     struct.pack_into("<I", eocd_bytes, 16, cd_off)
 
     content_digest = merkle_sha256_apk_v2([before_cd, cd_bytes, bytes(eocd_bytes)])
-    # algorithm ID 0x0103 = RSASSA-PKCS1-v1_5 with SHA256
     digests_seq = lp_bytes(lp_bytes(struct.pack("<I", 0x0103) + lp_bytes(content_digest)))
     certs_seq = lp_bytes(lp_bytes(cert_der))
     additional_attrs = lp_bytes(b"")
@@ -647,11 +699,9 @@ def sign_apk_v1_and_v2(entries, out_apk, key_pem, cert_der, cert_pem):
     signer = lp_bytes(lp_bytes(signed_data) + signatures_seq + lp_bytes(pub_der))
     v2_value = lp_bytes(signer)
     pair = struct.pack("<QI", 4 + len(v2_value), 0x7109871A) + v2_value
-    # Pad signing block so total size is a multiple of 4096 if desired (or 8-byte aligned per spec)
     pad_need = (8 - (len(pair) % 8)) % 8
     if pad_need:
-        # Add dummy padding ID 0x42726577 ("Verw") if needed; note pair is only non-8-aligned if v2_value % 8 != 4
-        pad_val_len = (8 - ((12 + 0) % 8) + pad_need) % 8
+        pad_val_len = (8 - (12 % 8) + pad_need) % 8
         pair += struct.pack("<QI", 4 + pad_val_len, 0x42726577) + (b"\x00" * pad_val_len)
 
     block_size_field = len(pair) + 8 + 16
@@ -669,24 +719,77 @@ def sign_apk_v1_and_v2(entries, out_apk, key_pem, cert_der, cert_pem):
     out_apk.write_bytes(before_cd + apk_sig_block + cd_bytes + bytes(final_eocd))
 
 
-def build_rro_apk(out_apk, pkg_name, target_pkg, label, icon_specs, key_pem, cert_der, cert_pem):
-    """Build and sign a complete RRO overlay APK."""
-    manifest_axml = build_rro_manifest_axml(pkg_name, target_pkg, label, priority=9999)
-    drawable_entries = []
-    zip_files = [("AndroidManifest.xml", manifest_axml, zipfile.ZIP_DEFLATED)]
-    for res_name, png_bytes in icon_specs:
-        rel_path = f"res/drawable-xxhdpi-v4/{res_name}.png"
-        drawable_entries.append((res_name, rel_path))
-        zip_files.append((rel_path, png_bytes, zipfile.ZIP_STORED))
-    arsc = build_resources_arsc(pkg_name, drawable_entries)
-    zip_files.insert(0, ("resources.arsc", arsc, zipfile.ZIP_STORED))
-    sign_apk_v1_and_v2(zip_files, out_apk, key_pem, cert_der, cert_pem)
-
-
 def png_bytes_of(im):
     b = io.BytesIO()
     im.save(b, format="PNG", optimize=True)
     return b.getvalue()
+
+
+def make_scaled_f_png(logo_rgba, dp_box, dp_glyph, scale):
+    """Render crisp Google-gradient 'F' PNG at exact pixel dimensions for a given DPI scale."""
+    box_px = max(16, int(round(dp_box * scale)))
+    glyph_px = max(12, int(round(dp_glyph * scale)))
+    g = logo_rgba.resize((glyph_px, glyph_px), Image.Resampling.LANCZOS)
+    if box_px == glyph_px:
+        return png_bytes_of(g)
+    canvas = Image.new("RGBA", (box_px, box_px), (0, 0, 0, 0))
+    canvas.paste(g, ((box_px - glyph_px) // 2, (box_px - glyph_px) // 2), g)
+    return png_bytes_of(canvas)
+
+
+def build_multi_dpi_icon_rro(out_apk, pkg_name, target_pkg, label, icon_dp_specs, include_sw600,
+                             logo_rgba, key_pem, cert_der, cert_pem):
+    """Build static branding RRO APK covering default, sw600dp, mdpi..xxhdpi, AND anydpi-v24
+    so AssetManager2 ALWAYS picks our Google-gradient 'F' over any vector or bitmap at any DPI."""
+    manifest_axml = build_rro_manifest_axml(pkg_name, target_pkg, label, priority=9999, is_static=True)
+    zip_files = [("AndroidManifest.xml", manifest_axml, zipfile.ZIP_DEFLATED)]
+    seen_paths = set()
+
+    # (dir_tag, ResTable_config, dpi_scale)
+    buckets = [
+        ("drawable",               make_res_config(density=0),                        2.0),
+        ("drawable-mdpi-v4",       make_res_config(density=160, sdk=4),               1.0),
+        ("drawable-hdpi-v4",       make_res_config(density=240, sdk=4),               1.5),
+        ("drawable-xhdpi-v4",      make_res_config(density=320, sdk=4),               2.0),
+        ("drawable-xxhdpi-v4",     make_res_config(density=480, sdk=4),               3.0),
+        ("drawable-anydpi-v24",    make_res_config(density=0xFFFE, sdk=24),           3.0),
+    ]
+    if include_sw600:
+        buckets.append(("drawable-sw600dp-v13",        make_res_config(density=0, sdk=13, sw_dp=600),      2.0))
+        buckets.append(("drawable-sw600dp-anydpi-v24", make_res_config(density=0xFFFE, sdk=24, sw_dp=600), 3.0))
+
+    key_names = [name for name, _, _ in icon_dp_specs]
+    cfgs = []
+    png_cache = {}
+    for dir_tag, cfg_bytes, scale in buckets:
+        kv = {}
+        for name, dp_box, dp_glyph in icon_dp_specs:
+            ck = (dp_box, dp_glyph, scale)
+            if ck not in png_cache:
+                png_cache[ck] = make_scaled_f_png(logo_rgba, dp_box, dp_glyph, scale)
+            rel = f"res/{dir_tag}/{name}.png"
+            kv[name] = val_file(rel)
+            if rel not in seen_paths:
+                seen_paths.add(rel)
+                zip_files.append((rel, png_cache[ck], zipfile.ZIP_STORED))
+        cfgs.append((cfg_bytes, kv))
+
+    flags = CONFIG_DENSITY | CONFIG_VERSION | (CONFIG_SMALLEST_SCREEN_SIZE if include_sw600 else 0)
+    arsc = build_general_arsc(pkg_name, [("drawable", key_names, flags, cfgs)])
+    zip_files.insert(0, ("resources.arsc", arsc, zipfile.ZIP_STORED))
+    sign_apk_v1_and_v2(zip_files, out_apk, key_pem, cert_der, cert_pem)
+
+
+def build_value_rro(out_apk, pkg_name, target_pkg, label, type_defs, is_static,
+                    key_pem, cert_der, cert_pem):
+    """Build value-only RRO APK (bool, color, dimen) with optional day/night configurations."""
+    manifest_axml = build_rro_manifest_axml(pkg_name, target_pkg, label, priority=9999, is_static=is_static)
+    arsc = build_general_arsc(pkg_name, type_defs)
+    zip_files = [
+        ("resources.arsc", arsc, zipfile.ZIP_STORED),
+        ("AndroidManifest.xml", manifest_axml, zipfile.ZIP_DEFLATED),
+    ]
+    sign_apk_v1_and_v2(zip_files, out_apk, key_pem, cert_der, cert_pem)
 
 
 def main():
@@ -721,15 +824,9 @@ def main():
     else:
         print("4. Keeping existing 60 FPS motion-blur bootanimation.zip...")
 
-    print("5. Building & signing FideBookLauncherOverlay.apk and FideBookSettingsOverlay.apk...")
-    icon_24 = logo_rgba.resize((72, 72), Image.Resampling.LANCZOS)      # 24dp @ xxhdpi
-    icon_18 = logo_rgba.resize((54, 54), Image.Resampling.LANCZOS)      # 18dp @ xxhdpi
-    icon_44 = Image.new("RGBA", (132, 132), (0, 0, 0, 0))               # 44dp button w/ centered 24dp 'F'
-    icon_44.paste(icon_24, ((132 - 72) // 2, (132 - 72) // 2), icon_24)
-
-    p24 = png_bytes_of(icon_24)
-    p18 = png_bytes_of(icon_18)
-    p44 = png_bytes_of(icon_44)
+    print("5. Building & signing static 'F' Branding RROs + live-toggleable Liquid Glass RROs...")
+    cfg_default = make_res_config()
+    cfg_night = make_res_config(sdk=8, ui_mode=0x20)
 
     with tempfile.TemporaryDirectory() as td:
         td_p = Path(td)
@@ -752,40 +849,208 @@ def main():
         )
         c_der_bytes = cert_der.read_bytes()
 
-        build_rro_apk(
+        # 5a. Static Taskbar & Launcher "F" Emblem Overlay (multi-DPI + anydpi-v24)
+        build_multi_dpi_icon_rro(
             OVERLAY_DIR / "FideBookLauncherOverlay.apk",
             "org.fidebookos.launcher.overlay",
             "com.google.android.apps.nexuslauncher",
-            "FideBookOS Dock & Launcher Branding",
+            "FideBookOS 1.25 Dock & Launcher Branding",
             [
-                ("ic_taskbar_all_apps_search_button_expressive_theme", p24),
-                ("ic_taskbar_minimal_state_all_apps_search_button_expressive_theme", p24),
-                ("ic_taskbar_all_apps_search_button", p44),
-                ("ic_super_g_color_24", p24),
-                ("ic_super_g_dynamic_24", p24),
+                ("ic_taskbar_all_apps_search_button_expressive_theme", 24, 24),
+                ("ic_taskbar_minimal_state_all_apps_search_button_expressive_theme", 24, 24),
+                ("ic_taskbar_all_apps_search_button", 44, 24),
+                ("ic_super_g_color_24", 24, 24),
+                ("ic_super_g_dynamic_24", 24, 24),
             ],
-            key_pem,
-            c_der_bytes,
-            cert_pem,
-        )
-        build_rro_apk(
-            OVERLAY_DIR / "FideBookSettingsOverlay.apk",
-            "org.fidebookos.settings.overlay",
-            "com.android.settings",
-            "FideBookOS Settings Branding",
-            [
-                ("ic_homepage_about", p24),
-                ("ic_homepage_about_desktop", p24),
-                ("ic_settings_about_device", p24),
-                ("ic_settings_about_device_filled", p24),
-                ("googleg_standard_color_18", p18),
-            ],
+            False,
+            logo_rgba,
             key_pem,
             c_der_bytes,
             cert_pem,
         )
 
-    print("Branding build complete:")
+        # 5b. Static Settings About/Google "F" Emblem Overlay (multi-DPI + anydpi-v24 + sw600dp)
+        build_multi_dpi_icon_rro(
+            OVERLAY_DIR / "FideBookSettingsOverlay.apk",
+            "org.fidebookos.settings.overlay",
+            "com.android.settings",
+            "FideBookOS 1.25 Settings Branding",
+            [
+                ("ic_homepage_about", 24, 24),
+                ("ic_homepage_about_desktop", 24, 24),
+                ("ic_settings_about_device", 24, 24),
+                ("ic_settings_about_device_filled", 24, 24),
+                ("ic_settings_about_device_filled_desktop", 24, 24),
+                ("ic_settings_about_device_expressive", 24, 24),
+                ("ic_settings_about_device_expressive_desktop", 24, 24),
+                ("ic_logo_google", 24, 24),
+                ("ic_logo_google_expressive", 24, 24),
+                ("googleg_standard_color_18", 18, 18),
+                ("googleg_disabled_color_18", 18, 18),
+            ],
+            True,
+            logo_rgba,
+            key_pem,
+            c_der_bytes,
+            cert_pem,
+        )
+
+        # 5c. Mutable Liquid Glass Framework Overlay (Control Center & Shade panel alpha carrier)
+        build_value_rro(
+            OVERLAY_DIR / "FideBookGlassFrameworkOverlay.apk",
+            "org.fidebookos.glass.framework",
+            "android",
+            "FideBookOS 1.25 Liquid Glass (Framework)",
+            [
+                (
+                    "bool",
+                    ["config_sf_slowBlur"],
+                    0,
+                    [(cfg_default, {"config_sf_slowBlur": val_bool(False)})],
+                ),
+                (
+                    "color",
+                    ["shade_panel_bg_color", "shade_panel_fg_color", "shade_panel_scrim_color"],
+                    CONFIG_UI_MODE | CONFIG_VERSION,
+                    [
+                        (
+                            cfg_default,
+                            {
+                                "shade_panel_bg_color": val_color(0x34EEF4FF),
+                                "shade_panel_fg_color": val_color(0x40FFFFFF),
+                                "shade_panel_scrim_color": val_color(0x12040810),
+                            },
+                        ),
+                        (
+                            cfg_night,
+                            {
+                                "shade_panel_bg_color": val_color(0x36121826),
+                                "shade_panel_fg_color": val_color(0x2EFFFFFF),
+                            },
+                        ),
+                    ],
+                ),
+            ],
+            False,
+            key_pem,
+            c_der_bytes,
+            cert_pem,
+        )
+
+        # 5d. Mutable Liquid Glass Launcher Overlay (Taskbar + App Menu alpha carrier & crystal rim)
+        build_value_rro(
+            OVERLAY_DIR / "FideBookGlassLauncherOverlay.apk",
+            "org.fidebookos.glass.launcher",
+            "com.google.android.apps.nexuslauncher",
+            "FideBookOS 1.25 Liquid Glass (Taskbar & App Menu)",
+            [
+                (
+                    "bool",
+                    ["reduce_workspace_blur_usage"],
+                    0,
+                    [(cfg_default, {"reduce_workspace_blur_usage": val_bool(False)})],
+                ),
+                (
+                    "color",
+                    [
+                        "taskbar_background",
+                        "taskbar_background_dark",
+                        "taskbar_stroke",
+                        "blur_shade_panel_bg",
+                        "blur_shade_panel_fallback",
+                        "blur_shade_panel_fg",
+                    ],
+                    CONFIG_UI_MODE | CONFIG_VERSION,
+                    [
+                        (
+                            cfg_default,
+                            {
+                                "taskbar_background": val_color(0x34ECF3FF),
+                                "taskbar_background_dark": val_color(0x36121826),
+                                "taskbar_stroke": val_color(0x8CFFFFFF),
+                                "blur_shade_panel_bg": val_color(0x34ECF3FF),
+                                "blur_shade_panel_fallback": val_color(0x34ECF3FF),
+                                "blur_shade_panel_fg": val_color(0x3EFFFFFF),
+                            },
+                        ),
+                        (
+                            cfg_night,
+                            {
+                                "taskbar_background": val_color(0x36121826),
+                                "taskbar_background_dark": val_color(0x36121826),
+                                "taskbar_stroke": val_color(0x62DCE8FF),
+                                "blur_shade_panel_bg": val_color(0x36121826),
+                                "blur_shade_panel_fallback": val_color(0x36121826),
+                                "blur_shade_panel_fg": val_color(0x2CFFFFFF),
+                            },
+                        ),
+                    ],
+                ),
+                (
+                    "dimen",
+                    ["persistent_taskbar_corner_radius", "transient_taskbar_stroke_width"],
+                    0,
+                    [
+                        (
+                            cfg_default,
+                            {
+                                "persistent_taskbar_corner_radius": val_dp(22.0),
+                                "transient_taskbar_stroke_width": val_dp(1.5),
+                            },
+                        )
+                    ],
+                ),
+            ],
+            False,
+            key_pem,
+            c_der_bytes,
+            cert_pem,
+        )
+
+        # 5e. Mutable Liquid Glass SystemUI Overlay (Control Center & Notification Shade)
+        build_value_rro(
+            OVERLAY_DIR / "FideBookGlassSystemUIOverlay.apk",
+            "org.fidebookos.glass.systemui",
+            "com.android.systemui",
+            "FideBookOS 1.25 Liquid Glass (Control Center)",
+            [
+                (
+                    "bool",
+                    ["config_supportBlurredWallpaper", "config_translucentStandalonePowerMenu"],
+                    0,
+                    [
+                        (
+                            cfg_default,
+                            {
+                                "config_supportBlurredWallpaper": val_bool(True),
+                                "config_translucentStandalonePowerMenu": val_bool(True),
+                            },
+                        )
+                    ],
+                ),
+                (
+                    "dimen",
+                    ["max_window_blur_radius", "max_shade_window_blur_radius", "notification_scrim_corner_radius"],
+                    0,
+                    [
+                        (
+                            cfg_default,
+                            {
+                                "max_window_blur_radius": val_dp(28.0),
+                                "max_shade_window_blur_radius": val_dp(32.0),
+                                "notification_scrim_corner_radius": val_dp(26.0),
+                            },
+                        )
+                    ],
+                ),
+            ],
+            False,
+            key_pem,
+            c_der_bytes,
+            cert_pem,
+        )
+
+    print("Branding & Liquid Glass RRO build complete:")
     for f in sorted(OUT_DIR.rglob("*")):
         if f.is_file():
             print(f"  {f.relative_to(REPO)} ({f.stat().st_size:,} bytes)")
