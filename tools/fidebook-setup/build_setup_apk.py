@@ -622,7 +622,7 @@ def pack_utf16_string_pool(strings: list[str]) -> bytes:
     header_size = 28
     strings_start = header_size + 4 * len(strings)
     chunk_size = strings_start + len(pool_data)
-    hdr = struct.pack("<HHIIIII", 0x0001, header_size, chunk_size, len(strings), 0, 0, strings_start)
+    hdr = struct.pack("<HHIIIIII", 0x0001, header_size, chunk_size, len(strings), 0, 0, strings_start, 0)
     offs = b"".join(struct.pack("<I", o) for o in offsets)
     return hdr + offs + bytes(pool_data)
 
@@ -953,7 +953,7 @@ def sign_apk_v1_v2(unsigned_entries: list[tuple[str, bytes, bool, int]], key_pem
     digests_seq = lp(digest_entry)
     certs_seq = lp(lp(cert_der))
     additional_attrs = lp(b"")
-    signed_data = digests_seq + certs_seq + additional_attrs + struct.pack("<I", 0)
+    signed_data = digests_seq + certs_seq + additional_attrs
 
     with tempfile.TemporaryDirectory() as td:
         sd_path = Path(td) / "sd.bin"

@@ -14,6 +14,9 @@ if [ ! -c /dev/null ]; then
   fi
 fi
 
+# Ensure /tmp always exists in stage0 before any helper writes temporary bind-mount files
+mkdir -p -m 1777 /tmp 2>/dev/null || true
+
 # Reset one-shot MODE=live back to MODE=ask so subsequent boots prompt the user in the graphical menu
 if [ -f "$G/fidebook.cfg" ] && grep -q '^MODE=live' "$G/fidebook.cfg" 2>/dev/null; then
   sed -i 's/^MODE=live/MODE=ask/' "$G/fidebook.cfg" 2>/dev/null || true
@@ -344,7 +347,9 @@ fidebook_camera_setup() {
   done
 
   [ -f "$_cam_cfg" ] || return 0
+  mkdir -p -m 1777 "$(dirname "$_cam_out")" 2>/dev/null || true
   cp "$_cam_cfg" "$_cam_out" || return 0
+  chmod 0644 "$_cam_out" 2>/dev/null || true
 
   if [ "${GPU_SW:-0}" = 1 ]; then
     sed -i 's/^use_hardware_jpeg_decoder:[[:space:]]*true/use_hardware_jpeg_decoder: false/' "$_cam_out"
@@ -424,30 +429,6 @@ if [ -d "$G/branding/overlays" ] && [ -d /new/product/overlay ]; then
     log "hook: FideBookOS RRO overlays active ($_ov_cnt branded APKs in /product/overlay)"
   else
     log "hook: product/overlay tmpfs mount FAILED"
-  fi
-fi
-
-# FideBookOS Material 3 Laptop Setup Wizard (/product/app/FideBookSetup/FideBookSetup.apk)
-if [ -f "$G/branding/app/FideBookSetup.apk" ] && [ -d /new/product/app ]; then
-  mkdir -p /tmp/papp
-  if mount --bind /new/product/app /tmp/papp \
-     && { mount -t tmpfs -o mode=0755,context=u:object_r:system_file:s0 tmpfs /new/product/app 2>/dev/null \
-          || mount -t tmpfs -o mode=0755 tmpfs /new/product/app; }; then
-    for _af in /tmp/papp/*; do
-      [ -e "$_af" ] || continue
-      _an=${_af##*/}
-      if [ -d "$_af" ]; then
-        mkdir -p "/new/product/app/$_an" && mount --bind "$_af" "/new/product/app/$_an"
-      else
-        touch "/new/product/app/$_an" && mount --bind "$_af" "/new/product/app/$_an"
-      fi
-    done
-    mkdir -p -m 0755 /new/product/app/FideBookSetup
-    cp "$G/branding/app/FideBookSetup.apk" /new/product/app/FideBookSetup/FideBookSetup.apk \
-      && chmod 0644 /new/product/app/FideBookSetup/FideBookSetup.apk \
-      && log "hook: FideBookSetup Material 3 OOBE installed in /product/app/FideBookSetup"
-  else
-    log "hook: product/app tmpfs mount FAILED"
   fi
 fi
 
@@ -946,6 +927,7 @@ fidebook_rewrite_partition_prop() { # $1=src_prop $2=tmp_prop $3=part_prefix ("s
       fi
     fi
   } > "$2"
+  chmod 0644 "$2" 2>/dev/null || true
   if [ "${PROP_NOBIND:-0}" != 1 ]; then
     mount --bind "$2" "$1" && log "hook: $_pp build.prop branded (model=$DEV_NAME)"
   fi

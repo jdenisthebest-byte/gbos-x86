@@ -45,13 +45,32 @@ with zipfile.ZipFile(ba, "r") as z:
 assert (root / "usb/branding/wallpaper.jpg").stat().st_size > 50000
 
 def check_apk_v2(apk_path: Path):
+    import subprocess, tempfile
     raw = apk_path.read_bytes()
     eocd = raw.rfind(b"PK\x05\x06")
     assert eocd > 0
     cd_off, = struct.unpack_from("<I", raw, eocd + 16)
     assert raw[cd_off - 16:cd_off] == b"APK Sig Block 42", f"{apk_path.name} missing APK Sig Block 42"
     blk_sz, = struct.unpack_from("<Q", raw, cd_off - 24)
-    region = raw[cd_off - 8 - blk_sz + 8 : cd_off - 24]
+    sig_blk_off = cd_off - 8 - blk_sz
+    region = raw[sig_blk_off + 8 : cd_off - 24]
+
+    # Verify Merkle SHA-256 digest & RSA signature
+    eocd_for_hash = bytearray(raw[eocd:])
+    struct.pack_into("<I", eocd_for_hash, 16, sig_blk_off)
+    chunk_hashes = []
+    for sec in (raw[:sig_blk_off], raw[cd_off:eocd], bytes(eocd_for_hash)):
+        pos = 0
+        while pos < len(sec):
+            ch = sec[pos:pos + 1048576]
+            chunk_hashes.append(hashlib.sha256(b"\xa5" + struct.pack("<I", len(ch)) + ch).digest())
+            pos += 1048576
+    calc_digest = hashlib.sha256(b"\x5a" + struct.pack("<I", len(chunk_hashes)) + b"".join(chunk_hashes)).digest()
+
+    def get_lp(b, o):
+        l, = struct.unpack_from("<I", b, o)
+        return b[o+4:o+4+l], o+4+l
+
     off = 0
     found_v2 = False
     while off < len(region):
@@ -59,8 +78,62 @@ def check_apk_v2(apk_path: Path):
         bid, = struct.unpack_from("<I", region, off)
         if bid == 0x7109871A:
             found_v2 = True
+            val = region[off + 4 : off + ln]
+            signers, _ = get_lp(val, 0)
+            signer, _ = get_lp(signers, 0)
+            sd, so = get_lp(signer, 0)
+            sigs, so = get_lp(signer, so)
+            pubk, _ = get_lp(signer, so)
+            digs, _ = get_lp(sd, 0)
+            de, _ = get_lp(digs, 0)
+            _, dg_off = struct.unpack_from("<I", de, 0)[0], 4
+            dg, _ = get_lp(de, dg_off)
+            assert dg == calc_digest, f"{apk_path.name} Merkle SHA-256 mismatch!"
+            sig_e, _ = get_lp(sigs, 0)
+            sig_bytes, _ = get_lp(sig_e, 4)
+            with tempfile.TemporaryDirectory() as td:
+                Path(td, "pub.der").write_bytes(pubk)
+                Path(td, "sd.bin").write_bytes(sd)
+                Path(td, "sig.bin").write_bytes(sig_bytes)
+                subprocess.run(["openssl", "dgst", "-sha256", "-verify", f"{td}/pub.der", "-keyform", "DER",
+                                "-signature", f"{td}/sig.bin", f"{td}/sd.bin"],
+                               check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         off += ln
     assert found_v2, f"{apk_path.name} missing 0x7109871A v2 signature"
+
+    # Strict chunk-by-chunk verification of AndroidManifest.xml and resources.arsc (including 28B ResStringPool header!)
+    with zipfile.ZipFile(io.BytesIO(raw), "r") as z:
+        axml = z.read("AndroidManifest.xml")
+        t, hl, sz = struct.unpack_from("<HHI", axml, 0)
+        assert t == 0x0003 and hl == 8 and sz == len(axml)
+        p = 8
+        while p < len(axml):
+            ct, chl, csz = struct.unpack_from("<HHI", axml, p)
+            assert csz >= chl and p + csz <= len(axml)
+            if ct == 0x0001:
+                assert chl == 28, f"{apk_path.name} AXML StringPool header {chl} != 28"
+            p += csz
+        assert p == len(axml)
+
+        arsc = z.read("resources.arsc")
+        t, hl, sz, pcnt = struct.unpack_from("<HHII", arsc, 0)
+        assert t == 0x0002 and hl == 12 and sz == len(arsc) and pcnt == 1
+        p = 12
+        while p < len(arsc):
+            ct, chl, csz = struct.unpack_from("<HHI", arsc, p)
+            assert csz >= chl and p + csz <= len(arsc)
+            if ct == 0x0001:
+                assert chl == 28
+            elif ct == 0x0200:
+                assert chl == 288
+                pp = p + chl
+                while pp < p + csz:
+                    pct, pchl, pcsz = struct.unpack_from("<HHI", arsc, pp)
+                    assert pcsz >= pchl and pp + pcsz <= p + csz
+                    pp += pcsz
+                assert pp == p + csz
+            p += csz
+        assert p == len(arsc)
 
 for ov in ("FideBookLauncherOverlay.apk", "FideBookSettingsOverlay.apk"):
     check_apk_v2(root / "usb/branding/overlays" / ov)
@@ -109,6 +182,8 @@ EOF
 cat > "$OOBE_T/bin/pm" <<'EOF'
 #!/bin/sh
 echo "pm $*" >> "$FAKE_OOBE/pm.log"
+[ "$1" = "path" ] && exit 1
+exit 0
 EOF
 cat > "$OOBE_T/bin/cmd" <<'EOF'
 #!/bin/sh
@@ -120,18 +195,20 @@ echo "wm $*" >> "$FAKE_OOBE/cmds.log"
 EOF
 chmod +x "$OOBE_T/bin/"*
 
-# Boot #1: fresh laptop -> SetupActivity MUST launch
+# Boot #1: fresh laptop -> installs FideBookSetup.apk via pm install and launches SetupActivity
 FAKE_OOBE="$OOBE_T" PATH="$OOBE_T/bin:$PATH" \
   FIDEBOOK_OOBE_DIR="$OOBE_T/oobe_dir" \
   FIDEBOOK_OOBE_DONE="$OOBE_T/oobe_done" \
   FIDEBOOK_MISC_DONE="$OOBE_T/misc/oobe_done" \
   FIDEBOOK_FIRST_BOOT_STAMP="$OOBE_T/misc/first_boot" \
   FIDEBOOK_PERSIST_CFG="$OOBE_T/fidebook.cfg" \
+  FIDEBOOK_SETUP_APK="$ROOT/usb/branding/app/FideBookSetup.apk" \
+  FIDEBOOK_SETUP_TMP_APK="$OOBE_T/FideBookSetup.apk" \
   sh "$ROOT/usb/oobe_apply.sh" --boot 1
-if grep -q 'org.fidebookos.setup/.SetupActivity' "$OOBE_T/am.log"; then
-  ok "OOBE Boot #1: launches Material 3 SetupActivity on first boot"
+if grep -q 'install -r' "$OOBE_T/pm.log" && grep -q 'org.fidebookos.setup/.SetupActivity' "$OOBE_T/am.log"; then
+  ok "OOBE Boot #1: installs FideBookSetup.apk via pm and launches Material 3 SetupActivity"
 else
-  bad "OOBE Boot #1: SetupActivity did not launch"
+  bad "OOBE Boot #1: SetupActivity install/launch failed"
 fi
 
 # Simulate user completing Material 3 Setup Wizard
@@ -191,23 +268,32 @@ face_detection_input_width: 320
 EOF
 sed -n '/^# --- laptop webcam bring-up/,/^# --- end laptop webcam bring-up ---/p' "$ROOT/usb/hook.sh" > "$CAM_T/cam.sh"
 (
-  CAM_SYSFS="$CAM_T/sys" CAM_DEV="$CAM_T/dev" NEWROOT="$CAM_T/new" CAM_OUT="$CAM_T/out.txtpb" CAM_NOBIND=1 GPU_SW=1
+  CAM_SYSFS="$CAM_T/sys" CAM_DEV="$CAM_T/dev" NEWROOT="$CAM_T/new" CAM_OUT="$CAM_T/missing_tmp_dir/out.txtpb" CAM_NOBIND=1 GPU_SW=1
   . "$CAM_T/cam.sh"
   fidebook_camera_setup
 )
-if grep -q '^use_hardware_jpeg_decoder: false$' "$CAM_T/out.txtpb" \
-   && grep -q 'key: "04f2:b79c"' "$CAM_T/out.txtpb" \
-   && grep -q 'key: "1234:5678"' "$CAM_T/out.txtpb"; then
-  ok "webcam: disables broken Intel VAAPI JPEG on AMD + registers Acer 04f2:b79c (720p) + auto-discovers UVC cameras"
+if [ -f "$CAM_T/missing_tmp_dir/out.txtpb" ] \
+   && grep -q '^use_hardware_jpeg_decoder: false$' "$CAM_T/missing_tmp_dir/out.txtpb" \
+   && grep -q 'key: "04f2:b79c"' "$CAM_T/missing_tmp_dir/out.txtpb" \
+   && grep -q 'key: "1234:5678"' "$CAM_T/missing_tmp_dir/out.txtpb"; then
+  ok "webcam: creates missing /tmp dir, disables broken Intel VAAPI JPEG on AMD + registers Acer 04f2:b79c (720p) + UVC cameras"
 else
-  bad "webcam config generation failed"; cat "$CAM_T/out.txtpb"
+  bad "webcam config generation failed"; cat "$CAM_T/missing_tmp_dir/out.txtpb" 2>/dev/null || true
 fi
 
-# 5. Graphical installer binary check
+# 5. Graphical installer binary + stage0 critical switch_root mounts check
 if [ -x "$ROOT/usb/installer/bin/fidebook-gui" ] && file "$ROOT/usb/installer/bin/fidebook-gui" | grep -q 'statically linked'; then
   ok "graphical installer: usb/installer/bin/fidebook-gui is static x86_64 ELF"
 else
   bad "fidebook-gui missing or not statically linked"
+fi
+
+if grep -q 'mount -t selinuxfs selinuxfs /new/sys/fs/selinux' "$ROOT/usb/stage0_init.sh" \
+   && grep -q 'for d in mnt debug_ramdisk second_stage_resources; do mount -t tmpfs' "$ROOT/usb/stage0_init.sh" \
+   && grep -q 'mkdir -p -m 1777 /tmp' "$ROOT/usb/stage0_init.sh"; then
+  ok "stage0_init.sh: mounts /tmp, selinuxfs, and mnt/debug_ramdisk/second_stage_resources before switch_root"
+else
+  bad "stage0_init.sh missing critical selinuxfs / second_stage_resources / /tmp mounts!"
 fi
 
 # 6. Kernel 6.18.21-fidebook + modules check (runs when kernel build has completed)

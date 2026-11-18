@@ -4,6 +4,7 @@
 export PATH=/bin:/sbin
 /bin/busybox --install -s /bin
 mount -t proc proc /proc; mount -t sysfs sysfs /sys; mount -t tmpfs -o mode=0755 tmpfs /dev
+mkdir -p -m 1777 /tmp
 # Device nodes BEFORE any redirect so /dev/null is always a character device (1:3), never a regular file.
 mknod -m 600 /dev/console c 5 1; mknod -m 600 /dev/kmsg c 1 11; mknod -m 666 /dev/null c 1 3
 mknod -m 620 /dev/tty0 c 4 0; mknod -m 620 /dev/tty1 c 4 1
@@ -314,7 +315,9 @@ done
 [ -f /a11y/stop.sh ] && . /a11y/stop.sh
 dmesg > $L/stage0-dmesg.txt 2>&1
 sync
-log "=== switch_root -> /new/system/bin/init selinux_setup ==="
 mount --move /dev /new/dev; mount --move /proc /new/proc; mount --move /sys /new/sys
+mount -t selinuxfs selinuxfs /new/sys/fs/selinux
+for d in mnt debug_ramdisk second_stage_resources; do mount -t tmpfs -o mode=0755 tmpfs /new/$d; done
+echo "<7>fidebook-stage0: switching root -> /system/bin/init selinux_setup" > /new/dev/kmsg
 exec switch_root /new /system/bin/init selinux_setup
 fail "switch_root failed"

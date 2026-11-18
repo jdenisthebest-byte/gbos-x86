@@ -8,6 +8,7 @@ busybox = (here.parent / 'kernel/out/busybox').read_bytes()
 init = (here / 'stage0_init.sh').read_bytes()
 gui_path = here / 'installer/bin/fidebook-gui'
 files = [(d, 0o40755, b'', 0, 0) for d in ('dev', 'proc', 'sys', 'bin', 'new', 'fidebook')]
+files.append(('tmp', 0o41777, b'', 0, 0))
 files += [
     ('dev/console', 0o20600, b'', 5, 1),
     ('bin/busybox', 0o100755, busybox, 0, 0),

@@ -8,6 +8,8 @@ DONE_FILE="${FIDEBOOK_OOBE_DONE:-/data/local/tmp/.fidebook_oobe_done}"
 MISC_DONE="${FIDEBOOK_MISC_DONE:-/data/misc/fidebook_oobe_done}"
 FIRST_BOOT_STAMP="${FIDEBOOK_FIRST_BOOT_STAMP:-/data/misc/fidebook_first_boot_done}"
 PERSIST_CFG="${FIDEBOOK_PERSIST_CFG:-/postinstall/fidebook/fidebook.cfg}"
+SETUP_APK="${FIDEBOOK_SETUP_APK:-/postinstall/fidebook/branding/app/FideBookSetup.apk}"
+SETUP_TMP_APK="${FIDEBOOK_SETUP_TMP_APK:-/data/local/tmp/FideBookSetup.apk}"
 
 mark_never_again() {
   setprop persist.sys.fidebook.oobe_done 1 2>/dev/null || true
@@ -50,6 +52,7 @@ apply_once() {
     mark_never_again
     pm disable --user 0 org.fidebookos.setup/.SetupActivity >/dev/null 2>&1 || true
     pm disable --user 10 org.fidebookos.setup/.SetupActivity >/dev/null 2>&1 || true
+    pm uninstall org.fidebookos.setup >/dev/null 2>&1 || true
     return 0
   fi
   [ -f "$OOBE_DIR/apply.trigger" ] || return 1
@@ -96,6 +99,7 @@ apply_once() {
     mark_never_again
     pm disable --user 0 org.fidebookos.setup/.SetupActivity >/dev/null 2>&1 || true
     pm disable --user 10 org.fidebookos.setup/.SetupActivity >/dev/null 2>&1 || true
+    pm uninstall org.fidebookos.setup >/dev/null 2>&1 || true
   fi
   return 0
 }
@@ -124,6 +128,11 @@ if [ "${1:-}" = "--boot" ]; then
      && [ ! -f "$FIRST_BOOT_STAMP" ] \
      && [ ! -f "$DONE_FILE" ] \
      && [ ! -f "$OOBE_DIR/done.flag" ]; then
+    if [ -f "$SETUP_APK" ] && ! pm path org.fidebookos.setup >/dev/null 2>&1; then
+      cp "$SETUP_APK" "$SETUP_TMP_APK" 2>/dev/null && chmod 0644 "$SETUP_TMP_APK" 2>/dev/null
+      pm install -r "$SETUP_TMP_APK" >/dev/null 2>&1 || true
+      rm -f "$SETUP_TMP_APK" 2>/dev/null || true
+    fi
     sleep 1
     am start --windowingMode 1 -a android.intent.action.MAIN -n org.fidebookos.setup/.SetupActivity >/dev/null 2>&1 \
       || am start -n org.fidebookos.setup/.SetupActivity >/dev/null 2>&1 || true
