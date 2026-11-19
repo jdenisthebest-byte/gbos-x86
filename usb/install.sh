@@ -68,6 +68,8 @@ halt_here() {
   fi
   sync
   reboot -f
+  # A failed reboot must never fall through into partitioning after cancellation.
+  exit 1
 }
 
 save_logs() {
@@ -127,23 +129,36 @@ done
 mkdir -p /tmp && cp "$KERNEL" /tmp/BOOTX64.EFI && KERNEL=/tmp/BOOTX64.EFI
 umount /mnt/stickefi 2>/dev/null || true
 
-FILES="super.img super.layout hook.sh aidiag.sh native_zygote.sh early_patch.sh hwdetect.sh apex_patch.sh crossystem bootdisk.img libkm_compat.so system_ext_manifest.xml soft_gk"
-[ -f $G/optimize.sh ] && FILES="$FILES optimize.sh"
-[ -f $G/oobe_apply.sh ] && FILES="$FILES oobe_apply.sh"
+FILES="super.img super.layout hook.sh oobe_apply.sh optimize.sh aidiag.sh play_diagnostics.sh native_zygote.sh early_patch.sh hwdetect.sh install.sh apex_patch.sh crossystem bootdisk.img libkm_compat.so system_ext_manifest.xml soft_gk"
 DIRS="firmware patched branding audio installer kmod modules surface ksu"
-for f in $FILES; do [ -f $G/$f ] || die "missing fidebook/$f on the USB drive"; done
-for d in $DIRS; do [ -d $G/$d ] || die "missing fidebook/$d/ on the USB drive"; done
-tool sfdisk --version > /dev/null 2>&1 || die "partitioning tools in fidebook/installer/ failed to execute"
+for helper in user_context.sh boot_policy.sh; do
+  if [ -f "$G/$helper" ] || grep -Fq "$helper" "$G/hook.sh" "$G/optimize.sh" "$G/oobe_apply.sh"; then FILES="$FILES $helper"; fi
+done
+[ ! -d "$G/a11y" ] || DIRS="$DIRS a11y"
+PAYLOAD_FILES="patched/MANIFEST audio/gen_config.sh audio/mixdiag.sh audio/audio_default.xml audio/fidebook-hda-pch/audio_config.xml audio/fidebook-hda-pch/mixer_paths.xml installer/bin/sfdisk installer/bin/mkfs.fat installer/bin/mke2fs installer/bin/e2fsck installer/bin/partx installer/bin/blkid installer/bin/fidebook-gui installer/lib/ld-musl-x86_64.so.1 ksu/install.sh ksu/ksud ksu/manager.apk surface/iptsd-run.sh surface/surface-camera.sh surface/sleep-guard.sh branding/bootanimation.zip branding/wallpaper.jpg branding/app/FideBookSetup.apk branding/app/FideBookVisualSettings.apk branding/overlays/FideBookLauncherOverlay.apk branding/overlays/FideBookSettingsOverlay.apk branding/overlays/FideBookGlassFrameworkOverlay.apk branding/overlays/FideBookGlassLauncherOverlay.apk branding/overlays/FideBookGlassSystemUIOverlay.apk"
+validate_payload() {
+  for f in $FILES fidebook.cfg; do [ -s "$G/$f" ] && [ -r "$G/$f" ] || die "missing, empty or unreadable fidebook/$f on the USB drive"; done
+  for d in $DIRS; do [ -d "$G/$d" ] && [ -n "$(find "$G/$d" -type f | head -n 1)" ] || die "missing or empty fidebook/$d/ on the USB drive"; done
+  for f in $PAYLOAD_FILES; do [ -s "$G/$f" ] || die "missing required runtime payload fidebook/$f"; done
+  [ -n "$(find "$G/modules" -name modules.dep -type f | head -n 1)" ] || die "missing modules.dep on the USB drive"
+  while read -r kind target hash payload rest; do
+    case "$kind" in early|bind|apex)
+      [ -n "$payload" ] && [ -z "$rest" ] || die "malformed patched/MANIFEST entry: $kind $target"
+      case "/$payload/" in *'/../'*|*'/./'*|*'//'*) die "unsafe patched/MANIFEST payload: $payload";; esac
+      [ -s "$G/$payload" ] || die "missing patched/MANIFEST payload fidebook/$payload";;
+    esac
+  done < "$G/patched/MANIFEST"
+  [ -s /fidebook/busybox ] || die "missing busybox on the USB drive"
+  tool sfdisk --version > /dev/null 2>&1 || die "partitioning tools in fidebook/installer/ failed to execute"
+}
+case "${ACTION:-}" in ''|install|update|logs) ;; *) die "invalid ACTION=$ACTION (expected install, update or logs)";; esac
 
 internal_efi() {
   [ -b "$1" ] || return 0
   _d=/dev/$(basename "$(readlink -f /sys/class/block/$(basename $1)/..)")
+  # Never fall back to a globally-labelled ESP: that could be the installer stick
+  # or another OS disk. Only the disk containing this FIDESYS may supply its ESP.
   _e=$(tool sfdisk -d $_d 2>/dev/null | awk 'toupper($0) ~ /TYPE=C12A7328-F81F-11D2-BA4B-00A0C93EC93B/ {print $1; exit}')
-  [ -n "$_e" ] || _e=$(findfs LABEL=FIDE_EFI 2>/dev/null)
-  [ -n "$_e" ] || _e=$(findfs LABEL=EFI 2>/dev/null)
-  [ -n "$_e" ] || _e=$(findfs LABEL=SYSTEM 2>/dev/null)
-  [ -n "$_e" ] || _e=$(findfs LABEL=ESP 2>/dev/null)
-  [ -n "$_e" ] || _e=$(findfs LABEL=SYSTEM_DRV 2>/dev/null)
   echo "$_e"
 }
 
@@ -151,7 +166,7 @@ NSYS=$(findfs LABEL=FIDESYS 2>/dev/null)
 NEFI=$(internal_efi $NSYS)
 NDATA=$(findfs LABEL=FIDE_DATA 2>/dev/null)
 
-if [ -z "$ACTION" ] && [ -n "$NSYS" ] && [ -n "$NDATA" ]; then
+if [ -z "$ACTION" ] && [ -n "$NSYS" ]; then
   if [ "$USE_GUI" = 1 ]; then
     REPLY=$("$GUI" menu 1 0 "FideBookOS Installer" "Existing FideBookOS installation detected on internal SSD" \
       "Update Existing FideBookOS|Keep all apps, accounts & files; update OS, kernel & drivers" \
@@ -188,6 +203,10 @@ if [ "$ACTION" = logs ]; then
   poweroff -f
 fi
 
+# Log recovery above remains available even with an incomplete installer payload.
+# Update/install must have every startup dependency before changing the installed OS.
+validate_payload
+
 if [ "${ACTION:-install}" = update ]; then
   NSYS=$(findfs LABEL=FIDESYS 2>/dev/null)
   NEFI=$(internal_efi $NSYS)
@@ -220,10 +239,17 @@ if [ "${ACTION:-install}" = update ]; then
   else
     cmp -s $KERNEL /mnt/nefi/EFI/BOOT/BOOTX64.EFI || cp $KERNEL /mnt/nefi/EFI/BOOT/BOOTX64.EFI || die "copy kernel failed"
   fi
+  mkdir -p /mnt/nsys/EFI/BOOT
+  cp "$KERNEL" /mnt/nsys/EFI/BOOT/BOOTX64.EFI || die "copy FIDESYS kernel failed"
+  cp /fidebook/busybox /mnt/nsys/busybox || die "copy busybox failed"
+  cp "$G/installer/bin/fidebook-gui" /mnt/nsys/fidebook-gui || die "copy graphical installer failed"
   write_installed_cfg
   sync; echo 3 > /proc/sys/vm/drop_caches
   gui_progress_update 92 "Verifying Integrity..." "Checking installed files against source"
   if [ $SHARED_EFI = 1 ]; then check $KERNEL /mnt/nefi/EFI/fidebookos/BOOTX64.EFI; else check $KERNEL /mnt/nefi/EFI/BOOT/BOOTX64.EFI; fi
+  check "$KERNEL" /mnt/nsys/EFI/BOOT/BOOTX64.EFI
+  check /fidebook/busybox /mnt/nsys/busybox
+  check "$G/installer/bin/fidebook-gui" /mnt/nsys/fidebook-gui
   for f in $FILES; do is_skipped $f || check $G/$f /mnt/nsys/fidebook/$f; done
   for d in $DIRS; do is_skipped $d && continue; (cd $G && find $d -type f) | while read f; do check $G/$f /mnt/nsys/fidebook/$f; done || exit 1; done || die "verify failed"
   for i in $STAMPED; do stamp_save $i || true; done
@@ -267,9 +293,7 @@ internal_disks() {
   _s=$(sata_disks)
   _all=""
   for _d in $_f $_s; do _all="$_all $_d"; done
-  if [ -z "$_all" ] && [ -n "$STICKDISK" ]; then
-    _all="$STICKDISK"
-  fi
+  # The installer medium is never an implicit fallback installation target.
   echo "$_all" | sed 's/^[ \t]*//; s/[ \t]*$//'
 }
 
@@ -290,9 +314,9 @@ elif [ $# -gt 1 ]; then
       "/dev/$_d1 (${_s1} GB)|$(echo $_m1 | sed 's/^ *//; s/ *$//')" \
       "/dev/$_d2 (${_s2} GB)|$(echo $_m2 | sed 's/^ *//; s/ *$//')" \
       "Cancel Installation|Exit without modifying any drive") || _sel=3
-    [ "$_sel" = 3 ] && halt_here "Cancelled. Nothing was written."
+    case "$_sel" in 1|2) ;; *) halt_here "Cancelled. Nothing was written.";; esac
     set -- $(internal_disks)
-    set -- $(eval echo \${$_sel})
+    if [ "$_sel" = 1 ]; then set -- "$1"; else set -- "$2"; fi
   else
     say "Available disks for installation:"
     _idx=1
@@ -304,8 +328,13 @@ elif [ $# -gt 1 ]; then
     done
     ask "Choose target disk [1-$#, default: 1]: "
     _sel=${REPLY:-1}
-    case "$_sel" in *[!0-9]*) _sel=1;; esac
-    if [ "$_sel" -ge 1 ] && [ "$_sel" -le $# ]; then set -- $(eval echo \${$_sel}); else set -- $1; fi
+    case "$_sel" in ''|*[!0-9]*) halt_here "Invalid disk selection. Nothing was written.";; esac
+    [ "${#_sel}" -le 3 ] && [ "$_sel" -ge 1 ] && [ "$_sel" -le $# ] || halt_here "Invalid disk selection. Nothing was written."
+    _idx=1
+    for _d in "$@"; do
+      if [ "$_idx" -eq "$_sel" ]; then set -- "$_d"; break; fi
+      _idx=$((_idx + 1))
+    done
   fi
 fi
 
@@ -448,10 +477,7 @@ else
     || die "a FideBookOS install already exists: choose Update or Clean Install"
   tool sfdisk -d $TD 2>/dev/null | grep -q '^label: gpt' || die "dual-boot requires a GPT disk ($TD)"
   TARGET_EFI=$(tool sfdisk -d $TD 2>/dev/null | awk 'toupper($0) ~ /TYPE=C12A7328-F81F-11D2-BA4B-00A0C93EC93B/ {print $1; exit}')
-  [ -n "$TARGET_EFI" ] || TARGET_EFI=$(findfs LABEL=EFI 2>/dev/null)
-  [ -n "$TARGET_EFI" ] || TARGET_EFI=$(findfs LABEL=SYSTEM 2>/dev/null)
-  [ -n "$TARGET_EFI" ] || TARGET_EFI=$(findfs LABEL=ESP 2>/dev/null)
-  [ -n "$TARGET_EFI" ] || TARGET_EFI=$(findfs LABEL=SYSTEM_DRV 2>/dev/null)
+  # An ESP on another disk (especially the USB stick) must never be selected.
   [ -n "$TARGET_EFI" ] && [ -b "$TARGET_EFI" ] || die "no EFI system partition found on $TD"
   mkdir -p /mnt/nefi
   mount -t vfat -o ro $TARGET_EFI /mnt/nefi || die "cannot mount EFI partition $TARGET_EFI"
@@ -583,13 +609,19 @@ wait $_pid || {
   for d in $DIRS; do cp -r "$G/$d" /mnt/nsys/fidebook/ || die "copy $d/ failed"; done
 }
 
-cp /fidebook/busybox /mnt/nsys/busybox 2>/dev/null
+mkdir -p /mnt/nsys/EFI/BOOT
+cp "$KERNEL" /mnt/nsys/EFI/BOOT/BOOTX64.EFI || die "copy FIDESYS kernel failed"
+cp /fidebook/busybox /mnt/nsys/busybox || die "copy busybox failed"
+cp "$G/installer/bin/fidebook-gui" /mnt/nsys/fidebook-gui || die "copy graphical installer failed"
 write_installed_cfg
 sync; echo 3 > /proc/sys/vm/drop_caches
 
 gui_progress_update 92 "Verifying Installation Integrity..." "Re-reading installed files from disk"
 say "Verifying installation integrity ..."
 if [ "$INSTALL_MODE" = dualboot ]; then check $KERNEL /mnt/nefi/EFI/fidebookos/BOOTX64.EFI; else check $KERNEL /mnt/nefi/EFI/BOOT/BOOTX64.EFI; fi
+check "$KERNEL" /mnt/nsys/EFI/BOOT/BOOTX64.EFI
+check /fidebook/busybox /mnt/nsys/busybox
+check "$G/installer/bin/fidebook-gui" /mnt/nsys/fidebook-gui
 for f in $FILES; do
   if [ "$f" = "super.img" ]; then
     _sz_src=$(stat -c %s "$G/super.img" 2>/dev/null || echo 0)

@@ -29,11 +29,36 @@
 #define FIDEBOOK_GLASS_MAX_PEND  8u
 #define FIDEBOOK_GLASS_MAX_LIVE  64u
 
+/* Must match shaders/glass_common.glsl; build_shaders.sh checks the SPIR-V offsets. */
 struct fidebook_glass_pc {
-   int32_t dims[2];       /* screen width, height */
-   int32_t ov_count;      /* active overlay images 1..3 */
-   int32_t level;         /* 1 = Subtle, 2 = Balanced, 3 = Expressive */
+   int32_t dims[2];
+   int32_t ov_count;
+   int32_t level;
+   int32_t bg_valid;      /* 1 only for a validated, pixel-aligned compositor scene */
+   int32_t bg_swizzle;
+   int32_t blur_px;
+   int32_t reserved;
 };
+_Static_assert(sizeof(struct fidebook_glass_pc) == 32, "glass push-constant ABI");
+
+/* Only sample ordinary 2D single-layer RGBA8 images. Protected/TMZ memory,
+ * multisampled attachments and exotic views must never be pulled into a
+ * cross-window effect. */
+static bool
+fidebook_glass_image_eligible(const struct radv_image *image)
+{
+   if (!image)
+      return false;
+   if (image->fidebook_protected ||
+       (image->vk.create_flags & VK_IMAGE_CREATE_PROTECTED_BIT))
+      return false;
+   if (image->vk.image_type != VK_IMAGE_TYPE_2D ||
+       image->vk.samples != VK_SAMPLE_COUNT_1_BIT ||
+       image->vk.array_layers != 1 || image->vk.mip_levels != 1)
+      return false;
+   return image->vk.format == VK_FORMAT_R8G8B8A8_UNORM ||
+          image->vk.format == VK_FORMAT_B8G8R8A8_UNORM;
+}
 
 struct fidebook_glass_ctx {
    simple_mtx_t mtx;
@@ -51,7 +76,10 @@ struct fidebook_glass_ctx {
 
    struct radv_image *pending_ov[FIDEBOOK_GLASS_MAX_PEND];
    uint32_t pending_count;
-   struct radv_image *pending_bg;
+
+   /* The scratch images are device-wide. Serialise the whole effect onto one
+    * queue so independent VkQueues cannot overwrite them concurrently. */
+   VkQueue owner_queue;
 
    VkDescriptorSetLayout det_dsl;
    VkPipelineLayout det_pl;
@@ -92,7 +120,14 @@ struct fidebook_glass_ctx {
    VkCommandPool cmd_pool;
    VkCommandBuffer cmd_buf[FIDEBOOK_GLASS_SLOTS];
    VkFence slot_fence[FIDEBOOK_GLASS_SLOTS];
+   /* When the application supplies its own fence, the effect is submitted with
+    * an internal fence and a tiny follow-up empty submit waits on slot_sem and
+    * signals the application fence. That preserves the caller's fence while
+    * still giving the driver a completion record for its command buffer. */
+   VkFence slot_chain_fence[FIDEBOOK_GLASS_SLOTS];
+   VkSemaphore slot_sem[FIDEBOOK_GLASS_SLOTS];
    bool slot_busy[FIDEBOOK_GLASS_SLOTS];
+   bool slot_has_chain[FIDEBOOK_GLASS_SLOTS];
 };
 
 static int
@@ -123,6 +158,34 @@ fidebook_liquid_glass_level(void)
    if (strcmp(lprop, "3") == 0 || strcmp(lprop, "expressive") == 0)
       return 3;
    return 2;
+}
+
+/* Frosted backdrop radius: level defaults 5/10/16 px at 1080p, runtime override
+ * persist.fidebook.liquid_glass_blur (px, 0 disables blur). Scales with panel height. */
+static int
+fidebook_glass_blur_px(int level, uint32_t height)
+{
+   int px;
+   char prop[48] = {0};
+   __system_property_get("persist.fidebook.liquid_glass_blur", prop);
+   if (prop[0]) {
+      px = atoi(prop);
+   } else {
+      const char *env = getenv("FIDEBOOK_LIQUID_GLASS_BLUR");
+      if (env && env[0])
+         px = atoi(env);
+      else
+         px = (level >= 3) ? 16 : ((level <= 1) ? 5 : 10);
+   }
+   if (px <= 0)
+      return 0;
+   if (height > 0)
+      px = (int)(((int64_t)px * (int64_t)height + 540) / 1080);
+   if (px < 2 && level > 0)
+      px = 2;
+   if (px > 40)
+      px = 40;
+   return px;
 }
 
 static struct fidebook_glass_ctx *
@@ -213,6 +276,11 @@ fidebook_glass_on_image_destroy(struct radv_device *device, struct radv_image *i
 {
    if (!device || !image || !device->fidebook_glass)
       return;
+   /* Driver-owned scratch images are destroyed while ctx->mtx is held. They
+    * were never registered, so do not enter the registry callback and risk a
+    * self-deadlock on the non-recursive mutex. */
+   if (!image->fidebook_is_ahb && !image->fidebook_tag && !image->fidebook_img_id)
+      return;
    struct fidebook_glass_ctx *ctx = (struct fidebook_glass_ctx *)device->fidebook_glass;
    simple_mtx_lock(&ctx->mtx);
    uint32_t dst = 0;
@@ -221,8 +289,6 @@ fidebook_glass_on_image_destroy(struct radv_device *device, struct radv_image *i
          ctx->pending_ov[dst++] = ctx->pending_ov[i];
    }
    ctx->pending_count = dst;
-   if (ctx->pending_bg == image)
-      ctx->pending_bg = NULL;
    for (uint32_t i = 0; i < FIDEBOOK_GLASS_MAX_LIVE; i++) {
       if (ctx->live_imgs[i] == image) {
          ctx->live_imgs[i] = NULL;
@@ -303,8 +369,15 @@ fidebook_glass_note_image_locked(struct radv_device *device, struct fidebook_gla
          ctx->pending_ov[ctx->pending_count++] = image;
    } else if (tag == 0 && image->fidebook_is_ahb &&
               image->vk.extent.width >= 600 && image->vk.extent.height >= 400) {
-      /* Fullscreen / desktop backdrop layer (Wallpaper or Maximized App Window) drawn below overlays */
-      ctx->pending_bg = image;
+      /* Fullscreen / desktop backdrop layer (Wallpaper or Maximized App Window) drawn below overlays.
+       * Keep the largest recent candidate: a small tag-0 app buffer (video thumbnail,
+       * secondary display) must not evict the panel-sized wallpaper that the dock samples. */
+      uint64_t new_area = (uint64_t)image->vk.extent.width * image->vk.extent.height;
+      uint64_t cur_area = ctx->pending_bg
+                             ? (uint64_t)ctx->pending_bg->vk.extent.width * ctx->pending_bg->vk.extent.height
+                             : 0;
+      if (!ctx->pending_bg || new_area * 2 >= cur_area)
+         ctx->pending_bg = image;
    }
 }
 
@@ -614,11 +687,25 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
       return VK_NULL_HANDLE;
 
    struct radv_image *bg_src = ctx->pending_bg;
-   if (bg_src && (bg_src == target_img ||
-                  (bg_src->vk.format != VK_FORMAT_R8G8B8A8_UNORM &&
-                   bg_src->vk.format != VK_FORMAT_B8G8R8A8_UNORM))) {
-      bg_src = NULL;
+   int bg_swizzle = 0;
+   if (bg_src) {
+      /* Only accept a near-full-screen AHB of the panel as the unoccluded backdrop.
+       * A tag-0 buffer smaller than the panel is an app layer / thumbnail / secondary
+       * display, not the wallpaper behind the dock; using it would sample the wrong
+       * (and often stale) content. */
+      if (bg_src == target_img ||
+          (bg_src->vk.format != VK_FORMAT_R8G8B8A8_UNORM &&
+           bg_src->vk.format != VK_FORMAT_B8G8R8A8_UNORM) ||
+          (uint64_t)bg_src->vk.extent.width * 4 < (uint64_t)w * 3 ||
+          (uint64_t)bg_src->vk.extent.height * 4 < (uint64_t)h * 3) {
+         bg_src = NULL;
+      } else if (bg_src->vk.format != target_img->vk.format) {
+         /* Scratch/comp pixels keep the target's byte order; swap R/B when the
+          * wallpaper AHB uses the other 8888 order. */
+         bg_swizzle = 1;
+      }
    }
+   int bg_valid = bg_src != NULL;
 
    if (!fidebook_glass_ensure_ready(device, ctx, qf_index, w, h))
       return VK_NULL_HANDLE;
@@ -693,27 +780,35 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
    dt->CmdCopyImage(cb, target_h, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                     ctx->comp_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &full_copy);
 
-   /* Populate unoccluded live backdrop (Wallpaper / Maximized Window) for opaque-carrier Taskbar refraction */
-   dt->CmdCopyImage(cb, target_h, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    ctx->bg_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &full_copy);
+   /* Populate the unoccluded live backdrop (Wallpaper / near-fullscreen Window) for
+    * opaque-carrier Taskbar refraction. NEVER copy target_img here: target already
+    * contains the glass carrier (and, on partial redraw, last frame's glass output),
+    * which would sample itself and feed back. */
    if (bg_src) {
       uint32_t bw = bg_src->vk.extent.width;
       uint32_t bh = bg_src->vk.extent.height;
-      uint32_t cw = (bw < w) ? bw : w;
-      uint32_t ch = (bh < h) ? bh : h;
-      int32_t sx = (bw > w) ? (int32_t)((bw - w) / 2) : 0;
-      int32_t sy = (bh > h) ? (int32_t)((bh - h) / 2) : 0;
-      int32_t dx = (bw < w) ? (int32_t)((w - bw) / 2) : 0;
-      int32_t dy = (bh < h) ? (int32_t)((h - bh) / 2) : 0;
-      VkImageCopy bg_copy = {
-         .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-         .srcOffset = {sx, sy, 0},
-         .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-         .dstOffset = {dx, dy, 0},
-         .extent = {cw, ch, 1},
-      };
-      dt->CmdCopyImage(cb, radv_image_to_handle(bg_src), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                       ctx->bg_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bg_copy);
+      VkImage bg_h = radv_image_to_handle(bg_src);
+      if (bw == w && bh == h) {
+         VkImageCopy bg_copy = {
+            .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .extent = {w, h, 1},
+         };
+         dt->CmdCopyImage(cb, bg_h, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                          ctx->bg_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bg_copy);
+      } else {
+         /* Scale/stretch the live backdrop to the panel so refraction samples the
+          * corresponding content even when the AHB is rotated or a few rows shorter. */
+         VkImageBlit bg_blit = {
+            .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .srcOffsets = {{0, 0, 0}, {(int32_t)bw, (int32_t)bh, 1}},
+            .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .dstOffsets = {{0, 0, 0}, {(int32_t)w, (int32_t)h, 1}},
+         };
+         dt->CmdBlitImage(cb, bg_h, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                          ctx->bg_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                          1, &bg_blit, VK_FILTER_LINEAR);
+      }
    }
 
    VkClearColorValue zero_col = {{0.0f, 0.0f, 0.0f, 0.0f}};
@@ -798,6 +893,9 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
       .dims = {(int32_t)w, (int32_t)h},
       .ov_count = (int32_t)ov_cnt,
       .level = level,
+      .bg_valid = bg_valid,
+      .bg_swizzle = bg_swizzle,
+      .blur_px = fidebook_glass_blur_px(level, h),
    };
 
    /* 3. Detect exact live glass panel bounding boxes (Taskbar, App Menu, Control Center) */

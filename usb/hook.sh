@@ -623,6 +623,22 @@ service fidebook_crashlog /system/bin/logcat -b crash -v threadtime -f /postinst
     group root log
     seclabel u:r:shell:s0
 
+# Ensure Play Store is enabled in headless user 0 so MultiUserCoordinatorService can bind
+service fidebook_play_repair /system/bin/pm enable --user 0 com.android.vending
+    user root
+    group root
+    seclabel u:r:shell:s0
+    oneshot
+    disabled
+
+# Always-on Play Store / GMS health snapshot after boot completes (writes boot-N/play.txt)
+service fidebook_playdiag /system/bin/sh /postinstall/fidebook/play_diagnostics.sh $N
+    user root
+    group root log
+    seclabel u:r:shell:s0
+    oneshot
+    disabled
+
 # Debug sync + backchannel loop (DEBUG_TELEMETRY=1 only)
 service fidebook_sync /system/bin/sh -c "while true; do sleep 1; [ -f /data/local/tmp/fidebook_oobe/fx.trigger ] && sh /postinstall/fidebook/oobe_apply.sh --fx; [ -f /data/local/tmp/fidebook_oobe/apply.trigger ] && sh /postinstall/fidebook/oobe_apply.sh; if [ -f /postinstall/fidebook/run.sh ]; then sh /postinstall/fidebook/run.sh > /postinstall/fidebook/run.log 2>&1; rm -f /postinstall/fidebook/run.sh; fi; sync; done"
     user root
@@ -858,6 +874,10 @@ service fidebook_soft_gk /postinstall/fidebook/soft_gk
     seclabel u:r:hal_gatekeeper_default:s0
     interface aidl android.hardware.gatekeeper.IGatekeeper/default
 
+on property:sys.boot_completed=1
+    start fidebook_play_repair
+    start fidebook_playdiag
+
 on early-init
     setprop ro.boot.hypervisor.vm.supported 1
     setprop sys.use_memfd true
@@ -960,16 +980,12 @@ fidebook_rewrite_partition_prop() { # $1=src_prop $2=tmp_prop $3=part_prefix ("s
   [ -f "$1" ] || return 0
   _pp="$3"
   _nb=$(fidebook_select_native_bridge)
-  _pdrop="^ro\\.product\\.${_pp}\\.(brand|manufacturer|model|marketname|device|name)=|^ro\\.build\\.display\\.id="
+  _pdrop="^ro\\.product\\.${_pp}\\.(model|marketname)=|^ro\\.build\\.display\\.id="
   [ "$_pp" = "system" ] && _pdrop="$_pdrop|^ro\\.fidebook\\.version=|^persist\\.fidebook\\.(motion_blur|liquid_glass|liquid_glass_level)=|^ro\\.dalvik\\.vm\\.native\\.bridge=|^ro\\.enable\\.native\\.bridge\\.exec(64)?=|^ro\\.surface_flinger\\.enable_layer_caching=|^bluetooth\\.device\\.default_name=|^ro\\.config\\.wallpaper="
   {
     grep -v -E "$_pdrop" "$1"
-    echo "ro.product.${_pp}.brand=FideBook"
-    echo "ro.product.${_pp}.manufacturer=FideBook"
     echo "ro.product.${_pp}.model=$DEV_NAME"
     echo "ro.product.${_pp}.marketname=$DEV_NAME"
-    echo "ro.product.${_pp}.device=fidebook"
-    echo "ro.product.${_pp}.name=fidebookos"
     if [ "$_pp" = "system" ] || [ "$_pp" = "product" ]; then
       echo "ro.build.display.id=FideBookOS 1.25"
     fi
@@ -998,12 +1014,16 @@ fidebook_rewrite_partition_prop "${NEWROOT:-/new}/system/build.prop" /tmp/system
 fidebook_rewrite_partition_prop "${NEWROOT:-/new}/product/etc/build.prop" /tmp/product.build.prop product
 fidebook_rewrite_partition_prop "${NEWROOT:-/new}/system_ext/etc/build.prop" /tmp/system_ext.build.prop system_ext
 
-DROP='^ro.boot.hypervisor.protected_vm.supported=|^ro.surface_flinger.has_wide_color_display=|^ro.surface_flinger.has_HDR_display=|^ro.product.(vendor\.)?(brand|manufacturer|model|marketname|device|name)='
+DROP='^ro.boot.hypervisor.protected_vm.supported=|^ro.surface_flinger.has_wide_color_display=|^ro.surface_flinger.has_HDR_display=|^ro.product.(vendor\.)?(model|marketname)='
 [ "$GPU_SW" = 1 ] && DROP="$DROP|^ro.surface_flinger.supports_background_blur=|^persist.sys.sf.disable_blurs=|^ro.launcher.blur.appLaunch=|^log.tag.drmhwc=|^persist.log.tag.drmhwc=|^ro.vendor.hwc.use_overlay_planes=|^vendor.hwc.drm.use_overlay_planes=|^vendor.hwc.drm.scale_with_gpu=|^vendor.hwc.drm.enable_color_pipeline=|^vendor.hwc.use_log_gamma_lut=|^vendor.hwc.backend_override=|^ro.hwui.use_vulkan=|^ro.surface_flinger.default_composition_pixel_format=|^debug.renderengine.backend=|^debug.renderengine.graphite=|^debug.renderengine.graphite_desktop_optin=|^debug.renderengine.vulkan=|^ro.hwui.render_ahead=|^ro.surface_flinger.max_frame_buffer_acquired_buffers=|^debug.sf.enable_gl_backpressure="
 [ -n "$DENSITY" ] && DROP="$DROP|^ro.sf.lcd_density="
 { grep -v -E "$DROP" /new/vendor/build.prop
   echo "ro.surface_flinger.has_wide_color_display=false"
   echo "ro.surface_flinger.has_HDR_display=false"
+  echo "ro.product.model=$DEV_NAME"
+  echo "ro.product.vendor.model=$DEV_NAME"
+  echo "ro.product.marketname=$DEV_NAME"
+  echo "ro.product.vendor.marketname=$DEV_NAME"
   if [ "$GPU_SW" = 1 ] && [ "${GPU_HW_RADV:-0}" = 1 ]; then
     # Optimized Hardware AMD GPU Mode (amdgpu + multi-queue Vulkan 1.4 RADV + hardware GPU scroll motion blur):
     echo "ro.fidebook.gpu_mode=radv"

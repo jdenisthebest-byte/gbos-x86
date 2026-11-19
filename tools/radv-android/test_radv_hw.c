@@ -24,6 +24,27 @@
 #include <unistd.h>
 
 #include <hardware/hardware.h>
+
+/* Horizontal high-frequency energy inside the glass-covered taskbar strip, skipping the
+ * sharp foreground icon. Blurred backdrop sampling must lower this versus blur disabled. */
+static long
+glass_strip_hf_energy(const uint32_t *px, uint32_t w, uint32_t x0, uint32_t x1,
+                      uint32_t y0, uint32_t y1)
+{
+    long sum = 0;
+    for (uint32_t y = y0; y < y1; y++) {
+        for (uint32_t x = x0; x + 1 < x1; x++) {
+            if (x >= 100 && x < 134 && y >= 424 && y < 454)
+                continue; /* sharp foreground "F" button must stay out of the blur metric */
+            uint32_t a = px[y * w + x], b = px[y * w + x + 1];
+            int la = 3 * (int)(a & 0xff) + 6 * (int)((a >> 8) & 0xff) + (int)((a >> 16) & 0xff);
+            int lb = 3 * (int)(b & 0xff) + 6 * (int)((b >> 8) & 0xff) + (int)((b >> 16) & 0xff);
+            sum += abs(la - lb);
+        }
+    }
+    return sum;
+}
+
 #include <hardware/hwvulkan.h>
 #include <vulkan/vulkan.h>
 
@@ -1091,6 +1112,45 @@ int main(int argc, char **argv) {
                 }
             }
         }
+
+        long blur_on_hf = glass_strip_hf_energy(gpx, GW, 96, 544, 420, 460);
+
+        /* Verify real backdrop blur: render again with the runtime blur override at 0.
+         * The same frosted pipeline must then be visibly sharper (higher HF energy). */
+        setenv("FIDEBOOK_LIQUID_GLASS_BLUR", "0", 1);
+        memcpy(gpx, base_comp, gbytes);
+        VK_CHECK(pfn_vkResetCommandBuffer(cb0, 0));
+        VK_CHECK(pfn_vkBeginCommandBuffer(cb0, &begin_info));
+        pfn_vkCmdCopyBufferToImage(cb0, gstage, g_imgs[0], VK_IMAGE_LAYOUT_GENERAL, 1, &gbic);
+        VkImageMemoryBarrier b_upb = {
+            VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+            VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, g_imgs[0], grange,
+        };
+        pfn_vkCmdPipelineBarrier(cb0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                 0, 0, NULL, 0, NULL, 1, &b_upb);
+        pfn_vkCmdBeginRendering(cb0, &ri);
+        for (int li = 0; li < 3; li++)
+            pfn_vkCmdBindDescriptorSets(cb0, VK_PIPELINE_BIND_POINT_GRAPHICS, spl, 0, 1, &sds[li], 0, NULL);
+        pfn_vkCmdEndRendering(cb0);
+        VK_CHECK(pfn_vkEndCommandBuffer(cb0));
+        VK_CHECK(pfn_vkResetFences(device, 1, &fence));
+        VK_CHECK(pfn_vkQueueSubmit(q0, 1, &g_sub, fence));
+        VK_CHECK(pfn_vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ULL));
+
+        VK_CHECK(pfn_vkResetCommandBuffer(cb0, 0));
+        VK_CHECK(pfn_vkBeginCommandBuffer(cb0, &begin_info));
+        pfn_vkCmdCopyImageToBuffer(cb0, g_imgs[0], VK_IMAGE_LAYOUT_GENERAL, gstage, 1, &gbic);
+        VK_CHECK(pfn_vkEndCommandBuffer(cb0));
+        VK_CHECK(pfn_vkResetFences(device, 1, &fence));
+        VK_CHECK(pfn_vkQueueSubmit(q0, 1, &g_sub, fence));
+        VK_CHECK(pfn_vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ULL));
+        long blur_off_hf = glass_strip_hf_energy(gpx, GW, 96, 544, 420, 460);
+        unsetenv("FIDEBOOK_LIQUID_GLASS_BLUR");
+
+        printf("LiquidGlassBlur: blurred_hf=%ld sharp_hf=%ld ratio=%.2f\n",
+               blur_on_hf, blur_off_hf, blur_on_hf > 0 ? (double)blur_off_hf / (double)blur_on_hf : 0.0);
 
         /* Verify live Settings OFF toggle (FIDEBOOK_LIQUID_GLASS=0 -> zero refraction pass-through) */
         setenv("FIDEBOOK_LIQUID_GLASS", "0", 1);

@@ -21,7 +21,7 @@ put() {  # put SRC DST(relative to fidebook/): copy when different
 }
 
 echo "deploying FideBookOS updates to $VOL"
-for f in hook.sh oobe_apply.sh install.sh aidiag.sh native_zygote.sh optimize.sh early_patch.sh hwdetect.sh apex_patch.sh crossystem libkm_compat.so system_ext_manifest.xml soft_gk Add-FideBookOS-to-Windows-BootMenu.bat; do
+for f in hook.sh oobe_apply.sh install.sh aidiag.sh play_diagnostics.sh native_zygote.sh optimize.sh early_patch.sh hwdetect.sh apex_patch.sh crossystem libkm_compat.so system_ext_manifest.xml soft_gk Add-FideBookOS-to-Windows-BootMenu.bat; do
   put "$U/$f" "$f"
 done
 for d in branding patched audio installer kmod ksu a11y surface; do

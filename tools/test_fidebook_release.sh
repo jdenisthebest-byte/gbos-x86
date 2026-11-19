@@ -210,6 +210,8 @@ EOF
 cat > "$OOBE_T/bin/settings" <<'EOF'
 #!/bin/sh
 echo "settings $*" >> "$FAKE_OOBE/cmds.log"
+if [ "$1" = "--user" ]; then shift 2; fi
+if [ "$1" = "get" ]; then echo "null"; fi
 EOF
 cat > "$OOBE_T/bin/setprop" <<'EOF'
 #!/bin/sh
@@ -223,6 +225,7 @@ EOF
 cat > "$OOBE_T/bin/am" <<'EOF'
 #!/bin/sh
 echo "am $*" >> "$FAKE_OOBE/am.log"
+if [ "$1" = "get-current-user" ]; then echo "10"; fi
 EOF
 cat > "$OOBE_T/bin/pm" <<'EOF'
 #!/bin/sh
@@ -233,6 +236,14 @@ EOF
 cat > "$OOBE_T/bin/cmd" <<'EOF'
 #!/bin/sh
 echo "cmd $*" >> "$FAKE_OOBE/cmds.log"
+if [ "$1" = "user" ] && [ "$2" = "is-headless-system-user-mode" ]; then
+    echo "true"
+elif [ "$1" = "overlay" ] && [ "$2" = "list" ]; then
+    echo "android"
+    echo "[x] org.fidebookos.glass.framework"
+    echo "[x] org.fidebookos.glass.launcher"
+    echo "[x] org.fidebookos.glass.systemui"
+fi
 EOF
 cat > "$OOBE_T/bin/wm" <<'EOF'
 #!/bin/sh
@@ -242,6 +253,7 @@ chmod +x "$OOBE_T/bin/"*
 
 # Boot #1: fresh laptop -> installs FideBookSetup.apk via pm install and launches SetupActivity
 FAKE_OOBE="$OOBE_T" PATH="$OOBE_T/bin:$PATH" \
+  FIDEBOOK_BOOT_POLICY_HELPER="$ROOT/usb/boot_policy.sh" \
   FIDEBOOK_OOBE_DIR="$OOBE_T/oobe_dir" \
   FIDEBOOK_OOBE_DONE="$OOBE_T/oobe_done" \
   FIDEBOOK_MISC_DONE="$OOBE_T/misc/oobe_done" \
@@ -267,6 +279,7 @@ COMPLETE=1
 EOF
 : > "$OOBE_T/oobe_dir/apply.trigger"
 FAKE_OOBE="$OOBE_T" PATH="$OOBE_T/bin:$PATH" \
+  FIDEBOOK_BOOT_POLICY_HELPER="$ROOT/usb/boot_policy.sh" \
   FIDEBOOK_OOBE_DIR="$OOBE_T/oobe_dir" \
   FIDEBOOK_OOBE_DONE="$OOBE_T/oobe_done" \
   FIDEBOOK_MISC_DONE="$OOBE_T/misc/oobe_done" \
@@ -277,7 +290,7 @@ FAKE_OOBE="$OOBE_T" PATH="$OOBE_T/bin:$PATH" \
 if [ -f "$OOBE_T/misc/oobe_done" ] \
    && grep -q '^OOBE_SETUP=0$' "$OOBE_T/fidebook.cfg" \
    && grep -q '^DEVICE_MODEL="Jayden FideBook"$' "$OOBE_T/fidebook.cfg" \
-   && grep -q 'disable --user 0 org.fidebookos.setup/.SetupActivity' "$OOBE_T/pm.log"; then
+   && grep -q -E 'disable --user (0|10) org.fidebookos.setup/.SetupActivity' "$OOBE_T/pm.log"; then
   ok "OOBE Complete: applies settings, persists DEVICE_MODEL & OOBE_SETUP=0 to fidebook.cfg, writes /data/misc lock & disables SetupActivity"
 else
   bad "OOBE Complete: failed to persist completion locks"
@@ -287,6 +300,7 @@ fi
 : > "$OOBE_T/am.log"
 rm -f "$OOBE_T/oobe_done"
 FAKE_OOBE="$OOBE_T" PATH="$OOBE_T/bin:$PATH" \
+  FIDEBOOK_BOOT_POLICY_HELPER="$ROOT/usb/boot_policy.sh" \
   FIDEBOOK_OOBE_DIR="$OOBE_T/oobe_dir" \
   FIDEBOOK_OOBE_DONE="$OOBE_T/oobe_done" \
   FIDEBOOK_MISC_DONE="$OOBE_T/misc/oobe_done" \
@@ -308,6 +322,7 @@ MOTION_BLUR=all
 EOF
 : > "$OOBE_T/oobe_dir/fx.trigger"
 FAKE_OOBE="$OOBE_T" PATH="$OOBE_T/bin:$PATH" \
+  FIDEBOOK_BOOT_POLICY_HELPER="$ROOT/usb/boot_policy.sh" \
   FIDEBOOK_OOBE_DIR="$OOBE_T/oobe_dir" \
   FIDEBOOK_PERSIST_CFG="$OOBE_T/fidebook.cfg" \
   sh "$ROOT/usb/oobe_apply.sh" --fx
