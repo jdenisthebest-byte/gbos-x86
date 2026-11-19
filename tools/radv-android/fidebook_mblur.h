@@ -288,10 +288,13 @@ fidebook_mblur_free_images(struct radv_device *device, struct fidebook_mblur_ctx
    VkDevice dev_h = radv_device_to_handle(device);
    const struct vk_device_dispatch_table *dt = &device->vk.dispatch_table;
 
-   if (ctx->fence_submitted[0] && ctx->fence[0])
-      dt->WaitForFences(dev_h, 1, &ctx->fence[0], VK_TRUE, 1000000000ULL);
-   if (ctx->fence_submitted[1] && ctx->fence[1])
-      dt->WaitForFences(dev_h, 1, &ctx->fence[1], VK_TRUE, 1000000000ULL);
+   /* Scratch images may only be destroyed once no submission can read them.
+    * Wait without a timeout here: freeing in-flight memory is never safe. */
+   for (uint32_t s = 0; s < 2; s++) {
+      if (ctx->fence_submitted[s] && ctx->fence[s] &&
+          dt->WaitForFences(dev_h, 1, &ctx->fence[s], VK_TRUE, UINT64_MAX) != VK_SUCCESS)
+         dt->DeviceWaitIdle(dev_h);
+   }
    ctx->fence_submitted[0] = ctx->fence_submitted[1] = false;
 
    if (ctx->cur_view) { dt->DestroyImageView(dev_h, ctx->cur_view, NULL); ctx->cur_view = VK_NULL_HANDLE; }
@@ -632,7 +635,13 @@ radv_QueueSignalReleaseImageANDROID(VkQueue _queue, uint32_t waitSemaphoreCount,
    uint32_t slot = ctx->seq & 1;
 
    if (ctx->fence_submitted[slot]) {
-      dt->WaitForFences(dev_h, 1, &ctx->fence[slot], VK_TRUE, 1000000000ULL);
+      /* A timeout or device loss means the command buffer may still be in
+       * flight: never reset it. Nothing of this present has been consumed
+       * yet, so pass straight through to the stock release path. */
+      if (dt->WaitForFences(dev_h, 1, &ctx->fence[slot], VK_TRUE, 1000000000ULL) != VK_SUCCESS) {
+         simple_mtx_unlock(&ctx->mtx);
+         return vk_common_QueueSignalReleaseImageANDROID(_queue, waitSemaphoreCount, pWaitSemaphores, _image, pNativeFenceFd);
+      }
       dt->ResetFences(dev_h, 1, &ctx->fence[slot]);
       ctx->fence_submitted[slot] = false;
    }

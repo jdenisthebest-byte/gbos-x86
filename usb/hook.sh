@@ -1083,14 +1083,6 @@ DROP='^ro.boot.hypervisor.protected_vm.supported=|^ro.surface_flinger.has_wide_c
     echo "debug.sf.rounded_corner_opaque_optimization=true"
   fi
   if [ -n "$DENSITY" ]; then echo "ro.sf.lcd_density=$DENSITY"; fi
-  echo "ro.product.brand=FideBook"
-  echo "ro.product.vendor.brand=FideBook"
-  echo "ro.product.manufacturer=FideBook"
-  echo "ro.product.vendor.manufacturer=FideBook"
-  echo "ro.product.device=fidebook"
-  echo "ro.product.vendor.device=fidebook"
-  echo "ro.product.name=fidebookos"
-  echo "ro.product.vendor.name=fidebookos"
   echo "ro.product.model=$DEV_NAME"
   echo "ro.product.vendor.model=$DEV_NAME"
   echo "ro.product.marketname=$DEV_NAME"

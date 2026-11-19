@@ -11,7 +11,7 @@
  *       inner Quick Settings tile meniscus bevels, and dual Blinn-Phong specular highlights.
  *
  * Applies real-time cross-window background refraction to:
- *   1. Taskbar / Dock (com.google.android.apps.nexuslauncher — including opaque carrier unmixing via bg_img)
+ *   1. Taskbar / Dock (com.google.android.apps.nexuslauncher — opaque carrier refracts the current-frame backdrop via bg_img)
  *   2. App Menu / All Apps Drawer (com.google.android.apps.nexuslauncher)
  *   3. Control Center / Quick Settings + Inner Tiles & Notification Shade (com.android.systemui)
  *
@@ -60,6 +60,23 @@ fidebook_glass_image_eligible(const struct radv_image *image)
           image->vk.format == VK_FORMAT_B8G8R8A8_UNORM;
 }
 
+/* Test instrumentation tags images created while FIDEBOOK_TEST_NEXT_TAG is
+ * set. Driver scratch images must never join the sampled-image registry or the
+ * destroy callback would re-enter ctx->mtx. */
+static void
+fidebook_glass_forget_scratch(VkImage handle)
+{
+   if (handle == VK_NULL_HANDLE)
+      return;
+   struct radv_image *image = radv_image_from_handle(handle);
+   if (!image)
+      return;
+   image->fidebook_is_ahb = 0;
+   image->fidebook_tag = 0;
+   image->fidebook_img_id = 0;
+   image->fidebook_protected = 0;
+}
+
 struct fidebook_glass_ctx {
    simple_mtx_t mtx;
    bool init_failed;
@@ -76,6 +93,13 @@ struct fidebook_glass_ctx {
 
    struct radv_image *pending_ov[FIDEBOOK_GLASS_MAX_PEND];
    uint32_t pending_count;
+
+   /* Backdrop for the opaque-carrier Taskbar (NexusLauncher forces its paint
+    * alpha to 255 every frame, so the composited target holds no scene behind
+    * it). Only a panel-sized, non-protected, untagged AHB sampled during the
+    * CURRENT composition qualifies; it is cleared after every submit and when
+    * the image is destroyed, so stale frames are never refracted. */
+   struct radv_image *pending_bg;
 
    /* The scratch images are device-wide. Serialise the whole effect onto one
     * queue so independent VkQueues cannot overwrite them concurrently. */
@@ -119,15 +143,11 @@ struct fidebook_glass_ctx {
 
    VkCommandPool cmd_pool;
    VkCommandBuffer cmd_buf[FIDEBOOK_GLASS_SLOTS];
+   /* Completion record of the last submission that used each command buffer.
+    * Signalled either directly (caller passed no fence) or by a fence-only
+    * submit queued right after the caller's batch. */
    VkFence slot_fence[FIDEBOOK_GLASS_SLOTS];
-   /* When the application supplies its own fence, the effect is submitted with
-    * an internal fence and a tiny follow-up empty submit waits on slot_sem and
-    * signals the application fence. That preserves the caller's fence while
-    * still giving the driver a completion record for its command buffer. */
-   VkFence slot_chain_fence[FIDEBOOK_GLASS_SLOTS];
-   VkSemaphore slot_sem[FIDEBOOK_GLASS_SLOTS];
    bool slot_busy[FIDEBOOK_GLASS_SLOTS];
-   bool slot_has_chain[FIDEBOOK_GLASS_SLOTS];
 };
 
 static int
@@ -234,21 +254,28 @@ fidebook_glass_register_image(struct radv_device *device, struct radv_image *ima
    simple_mtx_unlock(&ctx->mtx);
 }
 
+static bool
+fidebook_glass_slots_idle(struct radv_device *device, struct fidebook_glass_ctx *ctx)
+{
+   VkDevice dev_h = radv_device_to_handle(device);
+   const struct vk_device_dispatch_table *dt = &device->vk.dispatch_table;
+
+   for (uint32_t s = 0; s < FIDEBOOK_GLASS_SLOTS; s++) {
+      if (!ctx->slot_busy[s])
+         continue;
+      if (dt->WaitForFences(dev_h, 1, &ctx->slot_fence[s], VK_TRUE, 1000000000ULL) != VK_SUCCESS)
+         return false;
+      ctx->slot_busy[s] = false;
+   }
+   return true;
+}
+
+/* Only call once all slots are idle (or the device is being destroyed). */
 static void
 fidebook_glass_free_images(struct radv_device *device, struct fidebook_glass_ctx *ctx)
 {
    VkDevice dev_h = radv_device_to_handle(device);
    const struct vk_device_dispatch_table *dt = &device->vk.dispatch_table;
-
-   if (ctx->comp_img || ctx->out_img)
-      dt->DeviceWaitIdle(dev_h);
-
-   for (uint32_t s = 0; s < FIDEBOOK_GLASS_SLOTS; s++) {
-      if (ctx->slot_busy[s] && ctx->slot_fence[s]) {
-         dt->WaitForFences(dev_h, 1, &ctx->slot_fence[s], VK_TRUE, 1000000000ULL);
-         ctx->slot_busy[s] = false;
-      }
-   }
 
    if (ctx->comp_view) { dt->DestroyImageView(dev_h, ctx->comp_view, NULL); ctx->comp_view = VK_NULL_HANDLE; }
    if (ctx->comp_img)  { dt->DestroyImage(dev_h, ctx->comp_img, NULL);       ctx->comp_img = VK_NULL_HANDLE; }
@@ -289,6 +316,8 @@ fidebook_glass_on_image_destroy(struct radv_device *device, struct radv_image *i
          ctx->pending_ov[dst++] = ctx->pending_ov[i];
    }
    ctx->pending_count = dst;
+   if (ctx->pending_bg == image)
+      ctx->pending_bg = NULL;
    for (uint32_t i = 0; i < FIDEBOOK_GLASS_MAX_LIVE; i++) {
       if (ctx->live_imgs[i] == image) {
          ctx->live_imgs[i] = NULL;
@@ -309,6 +338,8 @@ fidebook_glass_device_finish(struct radv_device *device)
    VkDevice dev_h = radv_device_to_handle(device);
    const struct vk_device_dispatch_table *dt = &device->vk.dispatch_table;
 
+   /* Device teardown is the one place a full idle wait is safe and required. */
+   dt->DeviceWaitIdle(dev_h);
    fidebook_glass_free_images(device, ctx);
 
    for (uint32_t s = 0; s < FIDEBOOK_GLASS_SLOTS; s++) {
@@ -336,10 +367,7 @@ static void
 fidebook_glass_note_image_locked(struct radv_device *device, struct fidebook_glass_ctx *ctx,
                                  struct radv_image *image)
 {
-   if (!image || ctx->in_submit)
-      return;
-   if (image->vk.format != VK_FORMAT_R8G8B8A8_UNORM &&
-       image->vk.format != VK_FORMAT_B8G8R8A8_UNORM)
+   if (!image || ctx->in_submit || !fidebook_glass_image_eligible(image))
       return;
 
    /* Lazily refresh kernel amdgpu BO umd_metadata tag in case producer stamped after first import */
@@ -369,14 +397,14 @@ fidebook_glass_note_image_locked(struct radv_device *device, struct fidebook_gla
          ctx->pending_ov[ctx->pending_count++] = image;
    } else if (tag == 0 && image->fidebook_is_ahb &&
               image->vk.extent.width >= 600 && image->vk.extent.height >= 400) {
-      /* Fullscreen / desktop backdrop layer (Wallpaper or Maximized App Window) drawn below overlays.
-       * Keep the largest recent candidate: a small tag-0 app buffer (video thumbnail,
-       * secondary display) must not evict the panel-sized wallpaper that the dock samples. */
+      /* Wallpaper / maximized window drawn below the overlays in THIS frame.
+       * Keep the largest candidate so a small app buffer (thumbnail, PiP)
+       * never replaces the panel-sized layer the dock sits on. */
       uint64_t new_area = (uint64_t)image->vk.extent.width * image->vk.extent.height;
       uint64_t cur_area = ctx->pending_bg
                              ? (uint64_t)ctx->pending_bg->vk.extent.width * ctx->pending_bg->vk.extent.height
                              : 0;
-      if (!ctx->pending_bg || new_area * 2 >= cur_area)
+      if (!ctx->pending_bg || new_area >= cur_area)
          ctx->pending_bg = image;
    }
 }
@@ -592,6 +620,10 @@ fidebook_glass_ensure_ready(struct radv_device *device, struct fidebook_glass_ct
       return false;
 
    if (ctx->width != w || ctx->height != h) {
+      /* Never destroy/replace scratch memory while an earlier glass submission
+       * may still read it. If the GPU has not drained, skip this frame. */
+      if (!fidebook_glass_slots_idle(device, ctx))
+         return false;
       fidebook_glass_free_images(device, ctx);
 
       r = fidebook_alloc_scratch_image(device, w, h,
@@ -615,6 +647,12 @@ fidebook_glass_ensure_ready(struct radv_device *device, struct fidebook_glass_ct
                                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
                                        &ctx->out_img, &ctx->out_mem, &ctx->out_view);
       if (r != VK_SUCCESS) goto fail;
+
+      fidebook_glass_forget_scratch(ctx->comp_img);
+      fidebook_glass_forget_scratch(ctx->bg_img);
+      for (uint32_t i = 0; i < FIDEBOOK_GLASS_MAX_OV; i++)
+         fidebook_glass_forget_scratch(ctx->ov_img[i]);
+      fidebook_glass_forget_scratch(ctx->out_img);
 
       ctx->width = w;
       ctx->height = h;
@@ -656,14 +694,15 @@ fail:
 
 static VkCommandBuffer
 fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *ctx,
-                         uint32_t qf_index, struct radv_image *target_img, int level)
+                         uint32_t qf_index, struct radv_image *target_img, int level,
+                         uint32_t *out_slot)
 {
+   *out_slot = 0;
+   if (!fidebook_glass_image_eligible(target_img))
+      return VK_NULL_HANDLE;
    uint32_t w = target_img->vk.extent.width;
    uint32_t h = target_img->vk.extent.height;
    if (w < 320 || h < 240 || w > 4096 || h > 4096)
-      return VK_NULL_HANDLE;
-   if (target_img->vk.format != VK_FORMAT_R8G8B8A8_UNORM &&
-       target_img->vk.format != VK_FORMAT_B8G8R8A8_UNORM)
       return VK_NULL_HANDLE;
 
    /* Pick up to 3 most-topmost overlay layers matching screen bounds */
@@ -676,36 +715,28 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
       struct radv_image *ov = ctx->pending_ov[i];
       if (!ov || ov == target_img)
          continue;
-      if (ov->vk.extent.width > w || ov->vk.extent.height > h)
-         continue;
-      if (ov->vk.format != VK_FORMAT_R8G8B8A8_UNORM &&
-          ov->vk.format != VK_FORMAT_B8G8R8A8_UNORM)
+      if (ov->vk.extent.width > w || ov->vk.extent.height > h ||
+          !fidebook_glass_image_eligible(ov))
          continue;
       chosen[ov_cnt++] = ov;
    }
    if (ov_cnt == 0)
       return VK_NULL_HANDLE;
 
+   /* Accept only a near-panel-sized backdrop from this composition; anything
+    * smaller is an app layer, not what lies behind the dock. */
    struct radv_image *bg_src = ctx->pending_bg;
    int bg_swizzle = 0;
    if (bg_src) {
-      /* Only accept a near-full-screen AHB of the panel as the unoccluded backdrop.
-       * A tag-0 buffer smaller than the panel is an app layer / thumbnail / secondary
-       * display, not the wallpaper behind the dock; using it would sample the wrong
-       * (and often stale) content. */
-      if (bg_src == target_img ||
-          (bg_src->vk.format != VK_FORMAT_R8G8B8A8_UNORM &&
-           bg_src->vk.format != VK_FORMAT_B8G8R8A8_UNORM) ||
+      if (bg_src == target_img || !fidebook_glass_image_eligible(bg_src) ||
           (uint64_t)bg_src->vk.extent.width * 4 < (uint64_t)w * 3 ||
-          (uint64_t)bg_src->vk.extent.height * 4 < (uint64_t)h * 3) {
+          (uint64_t)bg_src->vk.extent.height * 4 < (uint64_t)h * 3 ||
+          bg_src->vk.extent.width > 4096 || bg_src->vk.extent.height > 4096) {
          bg_src = NULL;
       } else if (bg_src->vk.format != target_img->vk.format) {
-         /* Scratch/comp pixels keep the target's byte order; swap R/B when the
-          * wallpaper AHB uses the other 8888 order. */
-         bg_swizzle = 1;
+         bg_swizzle = 1; /* scratch keeps the target's byte order */
       }
    }
-   int bg_valid = bg_src != NULL;
 
    if (!fidebook_glass_ensure_ready(device, ctx, qf_index, w, h))
       return VK_NULL_HANDLE;
@@ -713,15 +744,26 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
    VkDevice dev_h = radv_device_to_handle(device);
    const struct vk_device_dispatch_table *dt = &device->vk.dispatch_table;
    uint32_t slot = ctx->seq % FIDEBOOK_GLASS_SLOTS;
+
+   /* Do not reset a command buffer that the GPU may still be executing. If an
+    * earlier effect has not drained within one second, skip this frame rather
+    * than corrupting in-flight work. */
+   if (ctx->slot_busy[slot]) {
+      if (dt->WaitForFences(dev_h, 1, &ctx->slot_fence[slot], VK_TRUE, 1000000000ULL) != VK_SUCCESS)
+         return VK_NULL_HANDLE;
+      ctx->slot_busy[slot] = false;
+   }
    ctx->seq++;
 
    VkCommandBuffer cb = ctx->cmd_buf[slot];
-   dt->ResetCommandBuffer(cb, 0);
+   if (dt->ResetCommandBuffer(cb, 0) != VK_SUCCESS)
+      return VK_NULL_HANDLE;
    VkCommandBufferBeginInfo bi = {
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
    };
-   dt->BeginCommandBuffer(cb, &bi);
+   if (dt->BeginCommandBuffer(cb, &bi) != VK_SUCCESS)
+      return VK_NULL_HANDLE;
 
    VkImage target_h = radv_image_to_handle(target_img);
    VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -741,13 +783,13 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
       VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
       VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, ctx->comp_img, range,
    };
-   pre_b[nb++] = (VkImageMemoryBarrier){
-      VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
-      0, VK_ACCESS_TRANSFER_WRITE_BIT,
-      VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-      VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, ctx->bg_img, range,
-   };
    if (bg_src) {
+      pre_b[nb++] = (VkImageMemoryBarrier){
+         VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
+         0, VK_ACCESS_TRANSFER_WRITE_BIT,
+         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+         VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, ctx->bg_img, range,
+      };
       pre_b[nb++] = (VkImageMemoryBarrier){
          VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
          VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
@@ -780,25 +822,17 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
    dt->CmdCopyImage(cb, target_h, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                     ctx->comp_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &full_copy);
 
-   /* Populate the unoccluded live backdrop (Wallpaper / near-fullscreen Window) for
-    * opaque-carrier Taskbar refraction. NEVER copy target_img here: target already
-    * contains the glass carrier (and, on partial redraw, last frame's glass output),
-    * which would sample itself and feed back. */
+   /* Live backdrop for the opaque Taskbar. NEVER copy target_img here: it
+    * already holds the carrier (and on partial redraw last frame's glass),
+    * which would feed back into itself. */
    if (bg_src) {
       uint32_t bw = bg_src->vk.extent.width;
       uint32_t bh = bg_src->vk.extent.height;
       VkImage bg_h = radv_image_to_handle(bg_src);
       if (bw == w && bh == h) {
-         VkImageCopy bg_copy = {
-            .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-            .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-            .extent = {w, h, 1},
-         };
          dt->CmdCopyImage(cb, bg_h, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                          ctx->bg_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bg_copy);
+                          ctx->bg_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &full_copy);
       } else {
-         /* Scale/stretch the live backdrop to the panel so refraction samples the
-          * corresponding content even when the AHB is rotated or a few rows shorter. */
          VkImageBlit bg_blit = {
             .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
             .srcOffsets = {{0, 0, 0}, {(int32_t)bw, (int32_t)bh, 1}},
@@ -843,17 +877,12 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
       VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, ctx->comp_img, range,
    };
+   /* Without a backdrop bg_img is only a valid dummy binding (bg_valid=0). */
    comp_b[nc++] = (VkImageMemoryBarrier){
       VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
-      VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+      bg_src ? VK_ACCESS_TRANSFER_WRITE_BIT : 0, VK_ACCESS_SHADER_READ_BIT,
+      bg_src ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
       VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, ctx->bg_img, range,
-   };
-   comp_b[nc++] = (VkImageMemoryBarrier){
-      VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
-      0, VK_ACCESS_SHADER_WRITE_BIT,
-      VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
-      VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, ctx->out_img, range,
    };
    if (bg_src) {
       comp_b[nc++] = (VkImageMemoryBarrier){
@@ -863,6 +892,12 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
          VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, radv_image_to_handle(bg_src), range,
       };
    }
+   comp_b[nc++] = (VkImageMemoryBarrier){
+      VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
+      0, VK_ACCESS_SHADER_WRITE_BIT,
+      VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+      VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, ctx->out_img, range,
+   };
    for (uint32_t i = 0; i < ov_cnt; i++) {
       comp_b[nc++] = (VkImageMemoryBarrier){
          VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
@@ -893,9 +928,10 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
       .dims = {(int32_t)w, (int32_t)h},
       .ov_count = (int32_t)ov_cnt,
       .level = level,
-      .bg_valid = bg_valid,
+      .bg_valid = bg_src != NULL, /* current-frame, panel-sized, non-protected */
       .bg_swizzle = bg_swizzle,
       .blur_px = fidebook_glass_blur_px(level, h),
+      .reserved = 0,
    };
 
    /* 3. Detect exact live glass panel bounding boxes (Taskbar, App Menu, Control Center) */
@@ -944,7 +980,9 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
    dt->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                           0, 0, NULL, 0, NULL, 1, &fin_b);
 
-   dt->EndCommandBuffer(cb);
+   if (dt->EndCommandBuffer(cb) != VK_SUCCESS)
+      return VK_NULL_HANDLE;
+   *out_slot = slot;
    return cb;
 }
 
@@ -959,15 +997,33 @@ radv_QueueSubmit2(VkQueue _queue, uint32_t submitCount, const VkSubmitInfo2 *pSu
       return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);
    }
 
+   /* Protected submissions and capture-excluded content never enter the glass
+    * pipeline, even though this port currently disables TMZ. */
+   for (uint32_t s = 0; s < submitCount; s++) {
+      if (pSubmits[s].flags & VK_SUBMIT_PROTECTED_BIT)
+         return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);
+   }
+
    int level = fidebook_liquid_glass_level();
    struct fidebook_glass_ctx *ctx = (struct fidebook_glass_ctx *)device->fidebook_glass;
+   VkDevice dev_h = radv_device_to_handle(device);
+   const struct vk_device_dispatch_table *dt = &device->vk.dispatch_table;
 
    simple_mtx_lock(&ctx->mtx);
    if (ctx->in_submit || level <= 0 || ctx->pending_count == 0) {
-      if (level <= 0) {
+      if (level <= 0)
          ctx->pending_count = 0;
+      /* RenderEngine records and submits one composition at a time, so what
+       * was noted before this submit belongs to it; never let a backdrop
+       * outlive the composition that sampled it. */
+      if (!ctx->in_submit && ctx->pending_count == 0)
          ctx->pending_bg = NULL;
-      }
+      simple_mtx_unlock(&ctx->mtx);
+      return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);
+   }
+
+   /* One shared set of scratch images cannot be used by two VkQueues at once. */
+   if (ctx->owner_queue && ctx->owner_queue != _queue) {
       simple_mtx_unlock(&ctx->mtx);
       return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);
    }
@@ -989,11 +1045,14 @@ radv_QueueSubmit2(VkQueue _queue, uint32_t submitCount, const VkSubmitInfo2 *pSu
       simple_mtx_unlock(&ctx->mtx);
       return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);
    }
+   ctx->owner_queue = _queue;
 
    ctx->in_submit = true;
-   VkCommandBuffer glass_cb = fidebook_glass_record_cb(device, ctx, queue->vk.queue_family_index, target_img, level);
+   uint32_t slot = 0;
+   VkCommandBuffer glass_cb = fidebook_glass_record_cb(device, ctx, queue->vk.queue_family_index,
+                                                        target_img, level, &slot);
    ctx->pending_count = 0;
-   /* Keep pending_bg sticky across frames in case SurfaceFlinger caches background sets across submits */
+   ctx->pending_bg = NULL; /* never carry a backdrop into a later frame */
    ctx->in_submit = false;
 
    if (glass_cb == VK_NULL_HANDLE) {
@@ -1014,9 +1073,32 @@ radv_QueueSubmit2(VkQueue _queue, uint32_t submitCount, const VkSubmitInfo2 *pSu
    mod_submits[match_s].commandBufferInfoCount = orig_cb_cnt + 1;
    mod_submits[match_s].pCommandBufferInfos = mod_cbs;
 
+   /* The caller's fence and semaphores are passed through untouched. When the
+    * caller supplied a fence, the slot's completion record is a fence-only
+    * submit right after it: Vulkan signals it once all previously submitted
+    * work on this queue (including the glass command buffer) has completed. */
+   bool app_fence = _fence != VK_NULL_HANDLE;
+   dt->ResetFences(dev_h, 1, &ctx->slot_fence[slot]);
+   ctx->slot_busy[slot] = true;
+
    simple_mtx_unlock(&ctx->mtx);
 
-   VkResult res = vk_common_QueueSubmit2(_queue, submitCount, mod_submits, _fence);
+   VkResult res = vk_common_QueueSubmit2(_queue, submitCount, mod_submits,
+                                         app_fence ? _fence : ctx->slot_fence[slot]);
+   bool tracked = res == VK_SUCCESS;
+   if (tracked && app_fence)
+      tracked = vk_common_QueueSubmit2(_queue, 0, NULL, ctx->slot_fence[slot]) == VK_SUCCESS;
+
+   if (!tracked) {
+      /* Without a completion record the slot cannot be proven idle. Wait for
+       * the queue (bounded by the driver) so the command buffer is never reset
+       * while the GPU may still execute it. */
+      if (res == VK_SUCCESS)
+         dt->QueueWaitIdle(_queue);
+      simple_mtx_lock(&ctx->mtx);
+      ctx->slot_busy[slot] = false;
+      simple_mtx_unlock(&ctx->mtx);
+   }
 
    STACK_ARRAY_FINISH(mod_cbs);
    STACK_ARRAY_FINISH(mod_submits);

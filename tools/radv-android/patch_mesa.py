@@ -72,6 +72,7 @@ AHB_IMPORT_NEW = '''      assert(mem->image->vk.android_deferred_create_info);
          AHardwareBuffer_describe(buffer, &fb_desc);
          mem->fidebook_is_ahb = 1;
          mem->image->fidebook_is_ahb = 1;
+         mem->image->fidebook_protected = (fb_desc.usage & (1ULL << 14)) != 0;
          if (metadata.size_metadata >= 232 && metadata.metadata[56] == 0xF1DE61A5u) {
             mem->fidebook_ahb_tag = metadata.metadata[57];
             mem->image->fidebook_tag = metadata.metadata[57];
@@ -153,6 +154,7 @@ IH_PREV = '''   unsigned queue_family_mask;
 IH_NEW = '''   unsigned queue_family_mask;
    uint32_t fidebook_tag;
    uint8_t fidebook_is_ahb;
+   uint8_t fidebook_protected;
    uint64_t fidebook_img_id;
    bool exclusive;'''
 
