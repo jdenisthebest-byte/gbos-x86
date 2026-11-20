@@ -117,3 +117,51 @@ for db in /data/data/com.google.android.gsf/databases/gservices.db \
 done
 
 say "done: $(date)"
+
+# ---------------------------------------------------------------------------
+# Phone link / Quick Share / Instant Tethering / AI clients: evidence only.
+# Written to connect.txt at boot, then again after 10 and 30 minutes so the
+# logcat ring buffer covers the user's attempts to link a phone or share files.
+connect_snapshot() {
+  say "connect snapshot ($1): $(date) uptime=$(cut -d' ' -f1 /proc/uptime)"
+  U=$(am get-current-user 2>/dev/null)
+  echo "current user: $U / headless: $(cmd user is-headless-system-user-mode 2>&1)"
+  echo "legacy_restore=$(getprop persist.fidebook.legacy_restore)"
+  sec "package states (enabled: 0 default 1 on 2 off 3 disabled-user)"
+  for p in com.google.android.gms com.google.android.apps.messaging com.google.ambient.streaming \
+           com.google.android.desktop.ioshub com.google.android.aicore com.google.android.as \
+           com.google.android.as.oss com.google.android.apps.bard com.google.android.googlequicksearchbox \
+           com.google.android.inputmethod.latin com.android.companiondevicemanager \
+           com.google.android.federatedcompute com.google.android.ondevicepersonalization.services; do
+    echo "-- $p: $(timeout 15 dumpsys package "$p" 2>/dev/null | grep -o -E 'User [0-9]+: .*(installed=[a-z]+).*(enabled=[0-9])' | sed -E 's/(User [0-9]+:).*(installed=[a-z]+).*(enabled=[0-9]).*/\1 \2 \3/' | tr '\n' ' ')"
+  done
+  sec "location / nearby settings"
+  echo "location_mode=$(settings get --user "$U" secure location_mode 2>&1) bt_on=$(settings get global bluetooth_on 2>&1) wifi_on=$(settings get global wifi_on 2>&1)"
+  timeout 10 cmd location is-location-enabled --user "$U" 2>&1 | sed 's/^/location_enabled=/'
+  sec "bluetooth"
+  timeout 20 dumpsys bluetooth_manager 2>&1 | grep -i -E 'enabled|state:|address|name:|LeExtended|LePeriodic|offload|LeAudio|le_|isLe|scan|advertis|profile' | head -60
+  sec "wifi / p2p / aware"
+  timeout 15 cmd wifi status 2>&1 | head -20
+  timeout 20 dumpsys wifi 2>&1 | grep -i -E 'SupportedFeatures|feature|p2p|aware|softap|ap_|interface|iface' | head -50
+  timeout 20 dumpsys wifip2p 2>&1 | head -40
+  timeout 20 dumpsys wifiaware 2>&1 | head -25
+  ip -br link 2>&1
+  sec "companion / virtual devices / nearby service"
+  timeout 20 dumpsys companiondevice 2>&1 | head -60
+  timeout 20 dumpsys virtualdevice 2>&1 | head -30
+  timeout 20 dumpsys nearby 2>&1 | head -40
+  sec "logcat: nearby / multidevice / tethering / messages / streaming / AI clients"
+  timeout 30 logcat -d -b main -b system -v threadtime 2>/dev/null \
+    | grep -i -E 'nearby|quickshare|quick share|multidevice|bettertogether|proximityauth|cryptauth|devicesync|tether|phonehub|phone hub|ambient.?stream|companiondevice|virtualdevice|bugle|ioshub|wifip2p|wifiaware|nan_|aicore|astrea|writingtools|magicrewrite|summar' \
+    | grep -v -E 'GCoreUlr|ProviderInstaller' | tail -700
+  sec "logcat: errors from GMS/Bluetooth/Wi-Fi"
+  timeout 30 logcat -d -b main -b system -v threadtime '*:E' 2>/dev/null \
+    | grep -i -E 'gms|bluetooth|bt_|wifi|wpa_|hostapd|nearby|companion|bugle|stream' | tail -300
+}
+C=$L/connect.txt
+sync
+connect_snapshot boot > "$C" 2>&1; sync
+sleep 570
+connect_snapshot "after 10 min" >> "$C" 2>&1; sync
+sleep 1200
+connect_snapshot "after 30 min" >> "$C" 2>&1; sync

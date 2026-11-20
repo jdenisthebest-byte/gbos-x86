@@ -125,8 +125,28 @@ elif name == 'pm':
     elif len(a) == 4 and a[:2] == ['disable', '--user'] and a[2] == s['user'] and a[3] == 'org.fidebookos.setup/.SetupActivity':
         s['packages'][a[2]][a[3]] = 'disabled'
         save()
+    elif len(a) == 4 and a[:2] == ['enable', '--user'] and a[3] in s['packages'].get(a[2], {}):
+        if a[3] in s.get('enable_fail', []):
+            sys.exit(1)
+        s['packages'][a[2]][a[3]] = 'enabled'
+        save()
+    elif len(a) == 5 and a[:2] == ['grant', '--user'] and a[3] in s['packages'].get(a[2], {}):
+        if s.get('grant_fail', False):
+            sys.exit(1)
+        s.setdefault('grants', []).append([a[2], a[3], a[4]])
+        save()
     else:
         unexpected()
+elif name == 'dumpsys' and len(a) == 2 and a[0] == 'package':
+    codes = {'default': 0, 'enabled': 1, 'disabled': 2, 'disabled-user': 3, 'disabled-until-used': 4}
+    users = [u for u in s['packages'] if a[1] in s['packages'][u]]
+    if not users:
+        print('Unable to find package: ' + a[1])
+    else:
+        print('Packages:')
+        print('  Package [' + a[1] + '] (fake):')
+        for u in sorted(users, key=int):
+            print('    User %s: ceDataInode=1 installed=true hidden=false suspended=false stopped=false notLaunched=false enabled=%d instant=false virtual=false' % (u, codes[s['packages'][u][a[1]]]))
 elif name == 'wm' and len(a) == 2 and a[0] == 'density':
     s.setdefault('density', {})[s['user']] = a[1]
     save()
@@ -152,7 +172,7 @@ class BootPolicyTest(unittest.TestCase):
         mock = self.bin / "android-mock"
         mock.write_text(f"#!{sys.executable}\n" + MOCK)
         mock.chmod(0o755)
-        for command in ("am", "pm", "cmd", "settings", "getprop", "setprop", "wm", "pidof", "sleep", "sync", "chown", "restorecon", "swapoff", "swapon", "sysctl", "stop"):
+        for command in ("am", "pm", "dumpsys", "cmd", "settings", "getprop", "setprop", "wm", "pidof", "sleep", "sync", "chown", "restorecon", "swapoff", "swapon", "sysctl", "stop"):
             (self.bin / command).symlink_to(mock.name)
         self.users = ("0", "10", "11", "23", "42")
         self.oobe = self.work / "local/tmp/fidebook_oobe"
@@ -177,11 +197,26 @@ class BootPolicyTest(unittest.TestCase):
             "com.google.android.marvin.talkback": "disabled-user",
             "org.fidebookos.setup/.SetupActivity": "default",
         }
+        # Legacy optimizer state: user 0 had its list disable-user'd; the old
+        # hardcoded desktop user 10 had the global list disable-user'd.
+        legacy0 = {
+            "com.google.android.apps.messaging": "disabled-user",
+            "com.google.android.aicore": "disabled-user",
+            "com.google.android.apps.bard": "disabled-user",
+            "com.google.android.googlequicksearchbox": "disabled-user",
+            "com.android.chrome": "disabled",          # e.g. disabled by an admin/user: keep
+            "com.google.android.youtube": "default",   # never disabled: keep untouched
+        }
+        legacy10 = {
+            "com.android.eyedropper": "disabled-user",
+            "com.google.android.federatedcompute": "disabled-user",
+            "com.google.ambient.streaming": "default",
+        }
         self.initial = {
             "user": "10", "headless": "true",
             "props": {"persist.fidebook.liquid_glass": "1", "ro.fidebook.software_rendering": "0", "persist.fidebook.rro_rev": "old", "persist.wm.debug.predictive_back": "1", "persist.wm.debug.predictive_back_anim": "0", "persist.sys.max_cached_processes": "32"},
             "overlays": {user: copy.deepcopy(overlays) for user in self.users},
-            "packages": {user: copy.deepcopy(packages) for user in self.users},
+            "packages": {user: dict(copy.deepcopy(packages), **(legacy0 if user == "0" else legacy10 if user == "10" else {})) for user in self.users},
             "settings": {"global": {"window_animation_scale": "0.7", "transition_animation_scale": "0", "animator_duration_scale": "1.3", "disable_window_blurs": "1", "enable_freeform_support": "0", "force_resizable_activities": "1", "enable_non_resizable_multi_window": "0", "auto_system_update": "1", "ota_disable_automatic_update": "0", "restrict_background_data": "1"}},
             "network": {"metered": True, "data_saver": True, "wifi_overrides": {"user-network": "metered"}},
         }
@@ -399,15 +434,69 @@ class BootPolicyTest(unittest.TestCase):
         self.run_policy("fidebook_optimize_visual_policy", success=False)
         self.assertEqual(self.state()["settings"], self.initial["settings"])
 
-    def test_optimizer_never_alters_packages_permissions_or_memory_owner(self):
+    def pm_writes(self):
+        return [c["args"] for c in self.commands() if c["command"] == "pm" and c["args"][:1] in (["enable"], ["grant"], ["disable"], ["uninstall"], ["install"])]
+
+    def test_optimizer_never_alters_unrelated_packages_or_memory_owner(self):
         self.optimizer()
-        self.assertEqual(self.state()["packages"], self.initial["packages"])
+        after = self.state()["packages"]
+        for user, pkgs in self.initial["packages"].items():
+            for pkg, value in pkgs.items():
+                legacy = (user == "0" and pkg in ("com.google.android.apps.messaging", "com.google.android.aicore", "com.google.android.apps.bard", "com.google.android.googlequicksearchbox", "com.android.vending", "com.google.android.marvin.talkback")) or \
+                         (user == "10" and pkg in ("com.android.eyedropper", "com.google.android.federatedcompute"))
+                with self.subTest(user=user, pkg=pkg):
+                    self.assertEqual(after[user][pkg], "enabled" if legacy else value)
         self.assertEqual(self.state()["props"]["persist.sys.max_cached_processes"], "32")
-        self.assertFalse(any(c["command"] in ("pm", "swapoff", "swapon", "sysctl") or (c["command"] == "am" and c["args"] != ["get-current-user"]) for c in self.commands()))
+        self.assertFalse(any(c["command"] in ("swapoff", "swapon", "sysctl") or (c["command"] == "am" and c["args"] != ["get-current-user"]) for c in self.commands()))
+        # Only `pm enable` (legacy restore) and the one streaming grant are allowed.
+        for args in self.pm_writes():
+            self.assertIn(args[0], ("enable", "grant"), args)
         # Guard against reintroducing bypasses in unexecuted absolute-path code.
         for script in ("optimize.sh", "oobe_apply.sh", "boot_policy.sh"):
             code = "\n".join(line for line in (ROOT / "usb" / script).read_text().splitlines() if not line.lstrip().startswith("#"))
-            self.assertNotRegex(code, r"\b(?:swapoff|swapon|mkswap)\b|/sys/block/zram|rm\s+-[a-z]*r|\bforce-stop\b|disable-user|pm\s+(?:enable|grant|uninstall)\b|--user\s+10\b")
+            self.assertNotRegex(code, r"\b(?:swapoff|swapon|mkswap)\b|/sys/block/zram|rm\s+-[a-z]*r|\bforce-stop\b|disable-user|pm\s+uninstall\b|--user\s+10\b")
+
+    def test_legacy_restore_only_touches_optimizer_disable_user_state(self):
+        self.run_policy("fidebook_restore_legacy_disabled")
+        after = self.state()
+        self.assertEqual(after["packages"]["0"]["com.google.android.apps.messaging"], "enabled")
+        self.assertEqual(after["packages"]["0"]["com.google.android.aicore"], "enabled")
+        self.assertEqual(after["packages"]["0"]["com.android.chrome"], "disabled")
+        self.assertEqual(after["packages"]["0"]["com.google.android.youtube"], "default")
+        self.assertEqual(after["packages"]["10"]["com.android.eyedropper"], "enabled")
+        # Not on the legacy list: never touched, even though disable-user'd.
+        self.assertEqual(after["packages"]["11"]["com.google.android.marvin.talkback"], "disabled-user")
+        self.assertEqual(after["props"]["persist.fidebook.legacy_restore"], "1")
+        self.assertEqual(after["grants"], [["10", "com.google.ambient.streaming", "android.permission.ACCESS_LOCAL_NETWORK"]])
+
+    def test_legacy_restore_runs_once_and_respects_later_user_choice(self):
+        self.run_policy("fidebook_restore_legacy_disabled")
+        state = self.state()
+        state["packages"]["0"]["com.google.android.apps.messaging"] = "disabled-user"  # user disables it later
+        self.set_state(state)
+        before = len(self.pm_writes())
+        self.run_policy("fidebook_restore_legacy_disabled")
+        self.assertEqual(len(self.pm_writes()), before)
+        self.assertEqual(self.state()["packages"]["0"]["com.google.android.apps.messaging"], "disabled-user")
+
+    def test_legacy_restore_retries_after_failure_and_needs_ui_user(self):
+        self.update(enable_fail=["com.google.android.aicore"])
+        self.run_policy("fidebook_restore_legacy_disabled", success=False)
+        self.assertNotIn("persist.fidebook.legacy_restore", self.state()["props"])
+        self.update(enable_fail=[])
+        self.run_policy("fidebook_restore_legacy_disabled")
+        self.assertEqual(self.state()["packages"]["0"]["com.google.android.aicore"], "enabled")
+        self.assertEqual(self.state()["props"]["persist.fidebook.legacy_restore"], "1")
+        state = copy.deepcopy(self.initial)
+        state["user"] = "0"  # headless system user is not a UI target: do nothing
+        self.set_state(state)
+        self.run_policy("fidebook_restore_legacy_disabled", success=False)
+        self.assertEqual(self.state()["packages"], self.initial["packages"])
+
+    def test_streaming_grant_failure_does_not_block_migration(self):
+        self.update(grant_fail=True)
+        self.run_policy("fidebook_restore_legacy_disabled")
+        self.assertEqual(self.state()["props"]["persist.fidebook.legacy_restore"], "1")
 
     def test_network_metering_data_saver_and_update_preferences_untouched(self):
         for metered in (True, False):

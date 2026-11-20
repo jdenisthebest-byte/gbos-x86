@@ -161,16 +161,18 @@ fidebook_optimize_main() {
     fidebook_optimize_hardware
     fidebook_prepare_visual_files
     fidebook_optimize_visual_policy || true
+    # One-time undo of the pre-R3 optimizer's own `disable-user` list (Messages /
+    # phone link, Gemini, Google app, AICore, ...): only that exact list, only
+    # packages still in the DISABLED_USER state it set, then never again.
+    fidebook_restore_legacy_disabled || true
 
     # Android's configured memory owner (mmd/LMKD) owns swap, zram, VM policy,
     # and cached-process limits. Do not tear down live swap or remove its files.
     # hook.sh must separately bound/validate any vendor mmd configuration before
     # enabling it; not interfering here does NOT opt into vendor disk swap.
     #
-    # Packages, permissions, networking, Data Saver and metered-network choices
-    # remain Android/user-managed. There is deliberately no unattended debloat
-    # path and no attempt to re-enable legacy-disabled packages: their original
-    # owner (optimizer versus user) cannot be determined safely.
+    # Otherwise packages, permissions, networking, Data Saver and metered-network
+    # choices remain Android/user-managed. There is no unattended debloat path.
     setprop sys.use_fifo_ui 1
     sync
 }
