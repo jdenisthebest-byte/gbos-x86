@@ -58,3 +58,7 @@ sh tools/test_audio_config.sh
 sh tools/test_native_zygote.sh
 sh tools/radv-android/run_hw_test.sh usb/patched/vulkan.radv.so
 ```
+
+## FideBookOS 2.0 development
+
+The independent Linux and LiberNT guest work is under [multikernel/](multikernel/README.md).
