@@ -12,8 +12,8 @@ guest tests run manually on Fedora on the Acer Aspire A315-24P.
 | UPSTREAM_REUSED_UNCHANGED | Linux stable | Full source tree at the pinned `v6.18.64` revision, built with a guest-specific config and separate initramfs. |
 | UPSTREAM_REUSED_UNCHANGED | LiberNT | Full official source checkout at the pinned commit and exact AMD64 feeds. The build uses the upstream AMD64 Debug configuration and standard `bootcd` target. |
 | UPSTREAM_REUSED_PATCHED | Guest upstream patch queue | Empty. The LiberNT build uses upstream CMake switches to omit the optional embedded Linux GPU renderer and Wine runtime payloads. |
-| NEW_INTEGRATION_GLUE | Development test tools | Source and artifact validation, independent builds, headless KVM tests, Linux guest PID 1 and a private virtio-serial control channel. |
-| MISSING_OR_BLOCKED | Product integration | Android supervisor service, persistent guest userspace and images, launcher, window transport, networking and other brokers, suspend, signed updates and real-device release tests. |
+| NEW_INTEGRATION_GLUE | Development and Android probe | Source and artifact validation, independent builds, headless KVM tests, a private Linux virtio-serial control channel, and an opt-in Linux boot probe through Android's platform AVF service. |
+| MISSING_OR_BLOCKED | Product integration | Android-side boot verification, persistent guest lifecycles, launcher, window transport, product networking and other brokers, suspend, signed updates and real-device release tests. |
 
 ### Domain N source to build map
 
@@ -44,9 +44,9 @@ notice requirements before distributing artifacts.
 
 ## Isolation decision
 
-Use KVM with QEMU for initial guest bring-up. An Android production backend
-requires separate validation, including a review of Android Virtualization
-Framework raw VM support and device permissions on this specific build.
+Use KVM with QEMU for initial guest bring-up. The Live USB probe calls the
+existing Android Virtualization Framework raw VM interface. Device-side
+validation must confirm availability and permissions on this specific build.
 
 | Question | KVM development backend | Static partitioning |
 | --- | --- | --- |
@@ -89,7 +89,7 @@ and refuse mismatched origins, revisions or dirty source.
 | Android image, given the existing private 1.25 payload and native image tools | `sh tools/make_fidebookos_image.sh --output dist/FideBookOS-1.25-baseline.img` |
 | Linux kernel and initramfs | `multikernel/linux/build.sh` |
 | Linux boot, separate ELF exit, injected panic, recovery and broker tests | `multikernel/linux/smoke.sh` |
-| Optional dynamic ELF test, from a pinned local Alpine AMD64 image | `multikernel/linux/alpine.sh && multikernel/linux/smoke.sh --alpine` |
+| Optional Alpine userspace test, from a pinned local AMD64 image | `multikernel/linux/alpine.sh && multikernel/linux/smoke.sh --alpine` |
 | LiberNT AMD64 Debug boot CD | `multikernel/libernt/build.sh` |
 | Observe an AMD64 kernel execution marker from the hashed NT boot CD | `multikernel/libernt/smoke.sh` |
 
@@ -100,9 +100,12 @@ locally unpacked QEMU. Linux outputs and SHA-256 checksums are under
 `build/multikernel/linux/`. The smoke command checks the current artifact
 manifest before opening KVM. These hashes detect changes in local files
 relative to a trusted copy of the manifest. Release signing is a separate task.
-The Alpine smoke variant executes its dynamically linked BusyBox with Alpine's
-musl loader. Both files are exported from the pinned Docker image without
-network access. This variant is a runtime specimen for an ELF smoke test.
+The Alpine variant exports the pinned base userspace without network access.
+It runs a dynamically linked BusyBox and exercises the installed package
+database with `apk`. It checks VirtIO block and network with a disposable
+read-only ext4 fixture and QEMU's restricted DHCP backend. Use `mkfs.ext4`
+for this smoke variant. Release networking requires its own Android policy
+and tests. [QEMU networking options](https://www.qemu.org/docs/master/system/invocation.html)
 
 LiberNT uses RosBE LLVM 24 with its runtime sources, CMake, Ninja, Bash, Flex,
 Bison, GCC for host tools, ccache, Python with Mako/YAML/packaging, and
@@ -115,11 +118,27 @@ build offline. The host package-manager and RosBE bootstrap scripts are not
 run by this driver. See upstream [README](https://github.com/LiberNT/LiberNT/blob/213e3ca28ab0f0c5ab74a937fff2c9e352171810/README.md)
 and [INSTALL](https://github.com/LiberNT/LiberNT/blob/213e3ca28ab0f0c5ab74a937fff2c9e352171810/INSTALL.md).
 
-Keep the preexisting 1.25 release image and its checksum. The experimental
-tests have no entry in the installed boot chain and can be stopped by ending
-the QEMU process or switching away from this branch. Keep experimental domains
-out of the Android boot image until the Android-side backend and its recovery
-route pass testing.
+### Test the Android AVF path from Live USB
+
+```sh
+multikernel/linux/build.sh
+sh tools/make_fidebookos_image.sh --avf-linux-probe --output dist/FideBookOS-AVF-Linux-Probe.img
+```
+
+Boot the resulting experimental image on dedicated USB media and select
+**Live**. The image contains the verified Linux kernel and a minimal
+initramfs. Android init starts the probe once after `sys.boot_completed=1`.
+It stages the guest files under Android's private temporary directory,
+checks their hashes, and asks AVF to launch a single-vCPU, unprotected
+256 MiB guest with a bounded timeout. The experiment uses no virtual disk,
+network, shared directories or device passthrough. Check
+`fidebook/logs/boot-N/avf-linux.txt` on the stick for `AVF_LINUX_PASS`
+or the specific Android/AVF error. The AVF path uses the platform's
+[headless custom VM interface](https://android.googlesource.com/platform/packages/modules/Virtualization/+/a0331566b135c45cb24345d7d2278c7c9cfe8785/docs/custom_vm.md).
+
+The probe is scoped to the opt-in Live USB image. The ordinary desktop and
+the existing installed system still use the normal boot path. Retain the
+preexisting 1.25 image and checksum for recovery.
 
 ## Linux development control channel
 

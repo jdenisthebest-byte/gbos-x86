@@ -39,6 +39,7 @@ cat > initramfs.list <<'LIST'
 dir /dev 0755 0 0
 nod /dev/console 0600 0 0 c 5 1
 dir /proc 0755 0 0
+dir /sys 0755 0 0
 file /init init.elf 0755 0 0
 file /guest-sample sample.elf 0755 0 0
 LIST

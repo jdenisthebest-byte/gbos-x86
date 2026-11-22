@@ -35,17 +35,30 @@ run_guest() {
     extra=$2
     log=$logs/$name.log
     initrd=initramfs.cpio
+    console=ttyS0
     if [ "$name" = alpine ]; then initrd=alpine-initramfs.cpio; fi
+    if [ "$name" = avf-console ]; then console=hvc0; fi
     set -- "$qemu" -machine pc,accel=kvm -cpu host -m 256M -smp 1 -nodefaults \
-        -display none -monitor none -serial stdio -nic none -no-reboot \
+        -display none -monitor none -nic none -no-reboot \
         -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny \
         -kernel arch/x86/boot/bzImage -initrd "$initrd" \
-        -append "console=ttyS0 panic=1 reboot=k $extra"
+        -append "console=$console panic=1 reboot=k $extra"
+    if [ "$console" = hvc0 ]; then
+        set -- "$@" -serial none -chardev stdio,id=guest-console -device virtio-serial-pci \
+            -device virtconsole,chardev=guest-console
+    else
+        set -- "$@" -serial stdio
+    fi
     if [ -n "${QEMU_DATA_DIR:-}" ]; then
         set -- "$@" -L "$QEMU_DATA_DIR"
     fi
     if [ -n "${QEMU_BIOS:-}" ]; then
         set -- "$@" -bios "$QEMU_BIOS"
+    fi
+    if [ "$name" = alpine ]; then
+        set -- "$@" -drive "if=none,id=fixture,format=raw,readonly=on,file=${logs##*/}/fixture.ext4" \
+            -device virtio-blk-pci,drive=fixture -netdev user,id=alpine,restrict=on \
+            -device virtio-net-pci,netdev=alpine
     fi
     case "$name" in
         broker-*)
@@ -85,13 +98,27 @@ grep -q 'Kernel panic.*Attempted to kill init' "$logs/panic.log" || fail "Guest 
 run_guest recovery ""
 recovery=$(check_guest recovery)
 [ "$first" != "$recovery" ] || fail "Recovery repeated the initial boot ID"
+run_guest avf-console "rdinit=/init"
+check_guest avf-console >/dev/null
+echo "FIDEBOOK_LINUX_HVC_CONSOLE_PASS"
 run_guest broker-launch "-- broker"
 run_guest broker-replay "-- broker"
 run_guest broker-foreign-session "-- broker"
 if [ "$with_alpine" -eq 1 ]; then
+    mkdir "$logs/fixture"
+    printf '%s\n' 'FIDEBOOK_GUEST_DISK_READ_OK' > "$logs/fixture/fixture.txt"
+    truncate -s 16M "$logs/fixture.ext4"
+    mkfs.ext4 -q -d "$logs/fixture" "$logs/fixture.ext4"
     run_guest alpine "-- alpine"
-    tr -d '\r' < "$logs/alpine.log" | grep -Fxq "FIDEBOOK_GUEST_DYNAMIC_ELF_OK" ||
+    tr -d '\r' < "$logs/alpine.log" > "$logs/alpine.txt"
+    grep -Fxq "FIDEBOOK_GUEST_DYNAMIC_ELF_OK" "$logs/alpine.txt" ||
         fail "Alpine dynamically linked ELF did not run"
+    grep -Fxq "FIDEBOOK_GUEST_APK_QUERY_OK" "$logs/alpine.txt" ||
+        fail "Alpine package database query failed"
+    grep -Fxq "FIDEBOOK_GUEST_DISK_READ_OK" "$logs/alpine.txt" ||
+        fail "Alpine read-only virtio disk check failed"
+    grep -Fxq "FIDEBOOK_GUEST_DHCP_OK" "$logs/alpine.txt" ||
+        fail "Alpine isolated virtio DHCP check failed"
     echo "FIDEBOOK_LINUX_ALPINE_PASS"
 fi
 [ "$host_boot_id" = "$(cat /proc/sys/kernel/random/boot_id)" ] || fail "Host boot ID changed"

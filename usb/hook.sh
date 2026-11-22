@@ -901,6 +901,23 @@ $TELEMETRY_POST_FS
     start fidebook_ksu
 RC
 
+  # Experimental Live USB only, after Android and its APEXes have started.
+  if [ "${FROM:-}" = stick ] && [ "${AVF_LINUX_PROBE:-0}" = 1 ] &&
+      [ -f "$G/avf-linux/run.sh" ]; then
+    cat >> /tmp/sysinit/fidebook.rc <<RC
+
+service fidebook_avf_linux_probe /system/bin/sh /postinstall/fidebook/avf-linux/run.sh $N
+    user root
+    group root
+    seclabel u:r:shell:s0
+    disabled
+    oneshot
+
+on property:sys.boot_completed=1
+    start fidebook_avf_linux_probe
+RC
+  fi
+
   if [ -f $G/apex_patch.sh ] && [ "$(grep -c '^    wait_for_prop apexd.status activated$' /tmp/sysinit/hw/init.rc)" = 1 ]; then
     sed -i 's#^    wait_for_prop apexd.status activated$#&\n    exec u:r:shell:s0 root root -- /system/bin/sh /postinstall/fidebook/apex_patch.sh#' /tmp/sysinit/hw/init.rc \
       && log "hook: init.rc runs apex_patch.sh after APEX activation"

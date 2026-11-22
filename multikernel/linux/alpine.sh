@@ -1,6 +1,7 @@
 #!/bin/sh
-# Add a dynamically linked Alpine BusyBox and musl to the smoke initramfs.
+# Add a pinned Alpine userspace to the smoke initramfs.
 set -eu
+export LC_ALL=C
 
 [ "$#" -eq 0 ] || { echo "Usage: $0" >&2; exit 2; }
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -15,21 +16,29 @@ sha256sum --check --strict SHA256SUMS
 files=$(mktemp -d alpine.XXXXXXXX)
 trap 'rm -rf "$files"' 0
 rm -f ALPINE_SHA256SUMS
-# Select runtime binaries only. Use a local image and isolate the export from the network.
+# Export the distribution files and installed package database. Docker's
+# per-container network files and host-mounted pseudofilesystems stay outside.
 docker run --pull=never --network none --read-only --cap-drop=ALL --rm "$image" \
-    tar -c -C / bin/busybox lib/ld-musl-x86_64.so.1 > "$files/runtime.tar"
-tar -xf "$files/runtime.tar" --directory="$files" --no-same-owner
-readelf -l "$files/bin/busybox" | grep -Fq '[Requesting program interpreter: /lib/ld-musl-x86_64.so.1]'
-
-cat > "$files/runtime.list" <<LIST
-dir /bin 0755 0 0
-dir /lib 0755 0 0
-file /bin/busybox $files/bin/busybox 0755 0 0
-file /lib/ld-musl-x86_64.so.1 $files/lib/ld-musl-x86_64.so.1 0755 0 0
-slink /lib/libc.musl-x86_64.so.1 ld-musl-x86_64.so.1 0777 0 0
+    /bin/sh -e -o pipefail -c '
+        cd /
+        find bin etc home lib media mnt opt root run sbin srv tmp usr var \
+            ! -path etc ! -path etc/mtab ! -path etc/hosts \
+            ! -path etc/hostname ! -path etc/resolv.conf \
+            -print0 | LC_ALL=C sort -z |
+            cpio -o -0 -H newc --ignore-devno --renumber-inodes
+    ' > "$files/alpine.cpio"
+cpio -it --quiet < "$files/alpine.cpio" > "$files/files.txt"
+for runtime_file in bin/busybox lib/ld-musl-x86_64.so.1 sbin/apk lib/apk/db/installed; do
+    grep -Fxq "$runtime_file" "$files/files.txt" ||
+        { echo "Alpine archive is missing $runtime_file" >&2; exit 1; }
+done
+# Docker stamps /etc and /etc/mtab on every container start.
+cat > "$files/etc.list" <<'LIST'
+dir /etc 0755 0 0
+slink /etc/mtab /proc/self/mounts 0777 0 0
 LIST
-cat initramfs.cpio > "$files/initramfs.cpio"
-usr/gen_init_cpio -t 0 "$files/runtime.list" >> "$files/initramfs.cpio"
+usr/gen_init_cpio -t 0 "$files/etc.list" > "$files/etc.cpio"
+cat initramfs.cpio "$files/etc.cpio" "$files/alpine.cpio" > "$files/initramfs.cpio"
 mv "$files/initramfs.cpio" alpine-initramfs.cpio
 printf '%s\n' "$image" > alpine-image.txt
 sha256sum initramfs.cpio alpine-initramfs.cpio alpine-image.txt > ALPINE_SHA256SUMS

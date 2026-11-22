@@ -19,6 +19,7 @@ command -v "$qemu" >/dev/null || fail "Missing QEMU executable: $qemu"
 exec 9> "$workspace/.libernt.lock"
 flock -n 9 || fail "LiberNT build or boot is already running"
 cd "$iso_dir"
+[ -f bootcd.iso ] && [ ! -L bootcd.iso ] || fail "Expected a regular bootcd.iso"
 [ -f bootcd.iso.sha256 ] || fail "Build the verified LiberNT boot CD first"
 sha256sum --check --strict bootcd.iso.sha256
 awk '$1 == "MemAvailable:" && $2 >= 2097152 {ok = 1} END {exit !ok}' /proc/meminfo ||
@@ -29,7 +30,7 @@ echo "Boot log: $log"
 set -- "$qemu" -machine pc,accel=kvm -cpu host -m 1024M -smp 1 -nodefaults \
     -display none -vga std -monitor none -serial stdio -nic none -no-reboot \
     -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny \
-    -boot order=d -cdrom bootcd.iso
+    -boot order=d -drive if=ide,index=2,file=bootcd.iso,format=raw,media=cdrom,readonly=on
 if [ -n "${QEMU_DATA_DIR:-}" ]; then set -- "$@" -L "$QEMU_DATA_DIR"; fi
 if [ -n "${QEMU_VGA_DIR:-}" ]; then set -- "$@" -L "$QEMU_VGA_DIR"; fi
 if [ -n "${QEMU_BIOS:-}" ]; then set -- "$@" -bios "$QEMU_BIOS"; fi

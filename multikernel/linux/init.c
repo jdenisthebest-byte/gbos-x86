@@ -15,7 +15,7 @@ static int run_program(char *const args[])
 {
     pid_t child = fork();
     if (child == 0) {
-        char *env[] = {NULL};
+        char *env[] = {"PATH=/bin:/sbin:/usr/bin:/usr/sbin", NULL};
         execve(args[0], args, env);
         _exit(127);
     }
@@ -86,6 +86,36 @@ static int broker(void)
     return 0;
 }
 
+static int alpine(void)
+{
+    char *sample[] = {"/bin/busybox", "echo", "FIDEBOOK_GUEST_DYNAMIC_ELF_OK", NULL};
+    if (run_program(sample) != 0)
+        return fail("Alpine ELF execution");
+    char *apk[] = {"/sbin/apk", "--no-network", "--no-cache", "info", "-e", "busybox", NULL};
+    if (run_program(apk) != 0)
+        return fail("Alpine installed package query");
+    puts("FIDEBOOK_GUEST_APK_QUERY_OK");
+
+    if (mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID | MS_NOEXEC, NULL) ||
+        mount("sysfs", "/sys", "sysfs", MS_NODEV | MS_NOSUID | MS_NOEXEC, NULL) ||
+        mount("/dev/vda", "/mnt", "ext4", MS_RDONLY | MS_NODEV | MS_NOSUID | MS_NOEXEC, NULL))
+        return fail("Alpine virtio disk mount");
+
+    char *read_disk[] = {"/bin/busybox", "cat", "/mnt/fixture.txt", NULL};
+    if (run_program(read_disk) != 0)
+        return fail("Alpine virtio disk fixture read");
+
+    char *dhcp[] = {"/bin/sh", "-ec",
+        "ip link set eth0 up; udhcpc -i eth0 -n -q -f -t 3 -T 1 -O subnet; "
+        "addresses=$(ip -4 addr show dev eth0); printf '%s\\n' \"$addresses\"; "
+        "printf '%s\\n' \"$addresses\" | "
+        "grep -Eq 'inet[[:space:]]+10\\.0\\.2\\.15/[0-9]+([[:space:]]|$)'", NULL};
+    if (run_program(dhcp) != 0)
+        return fail("Alpine isolated virtio DHCP");
+    puts("FIDEBOOK_GUEST_DHCP_OK");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (getpid() != 1)
@@ -112,9 +142,8 @@ int main(int argc, char **argv)
         if (broker())
             return 1;
     } else if (argc == 2 && !strcmp(argv[1], "alpine")) {
-        char *args[] = {"/bin/busybox", "echo", "FIDEBOOK_GUEST_DYNAMIC_ELF_OK", NULL};
-        if (run_program(args) != 0)
-            return fail("Alpine ELF execution");
+        if (alpine())
+            return 1;
     } else {
         if (run_sample() != 42)
             return fail("guest ELF execution");
