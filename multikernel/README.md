@@ -11,7 +11,7 @@ guest tests run manually on Fedora on the Acer Aspire A315-24P.
 | UPSTREAM_REUSED_UNCHANGED | Android host | Base commit `6a518c8`, with local packaged kernel `6.18.21-fidebook #55`. The original image builder emitted and verified a new standalone 1.25 baseline image. |
 | UPSTREAM_REUSED_UNCHANGED | Linux stable | Full source tree at the pinned `v6.18.64` revision, built with a guest-specific config and separate initramfs. |
 | UPSTREAM_REUSED_UNCHANGED | LiberNT | Full official source checkout at the pinned commit and exact AMD64 feeds. The build uses the upstream AMD64 Debug configuration and standard `bootcd` target. |
-| UPSTREAM_REUSED_PATCHED | Guest upstream patch queue | Empty. The LiberNT build uses upstream CMake switches to omit the optional embedded Linux GPU renderer and Wine runtime payloads. |
+| UPSTREAM_REUSED_PATCHED | Guest upstream patch queue | Empty. The LiberNT build uses upstream CMake switches to omit the optional embedded Linux GPU renderer, Mesa Gallium software ICD and Wine runtime payloads; no vendor source was modified. |
 | NEW_INTEGRATION_GLUE | Development and Android probe | Source and artifact validation, independent builds, headless KVM tests, a private Linux virtio-serial control channel, and an opt-in Linux boot probe through Android's platform AVF service. |
 | MISSING_OR_BLOCKED | Product integration | Android-side boot verification, persistent guest lifecycles, launcher, window transport, product networking and other brokers, suspend, signed updates and real-device release tests. |
 
@@ -115,7 +115,11 @@ Place the pinned DirectX-Headers source archive in
 `build/multikernel/directx-headers-v1.619.1.tar.gz`. The build driver verifies
 its checksum and seeds upstream CMake's download cache before taking the
 build offline. The host package-manager and RosBE bootstrap scripts are not
-run by this driver. See upstream [README](https://github.com/LiberNT/LiberNT/blob/213e3ca28ab0f0c5ab74a937fff2c9e352171810/README.md)
+run by this driver. `MESA_GALLIUM_FROM_SOURCE=OFF` is passed as an upstream
+option: this revision's Gallium source check expects `libs/zlib/zlib.h` under
+`sdk/include/libernt`, but ships it only under `sdk/include/reactos`. The
+software ICD is not needed for the NT baseline, so no vendor patch is kept.
+See upstream [README](https://github.com/LiberNT/LiberNT/blob/213e3ca28ab0f0c5ab74a937fff2c9e352171810/README.md)
 and [INSTALL](https://github.com/LiberNT/LiberNT/blob/213e3ca28ab0f0c5ab74a937fff2c9e352171810/INSTALL.md).
 
 ### Test the Android AVF path from Live USB

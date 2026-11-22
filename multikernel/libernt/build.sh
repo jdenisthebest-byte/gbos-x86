@@ -24,11 +24,18 @@ cp "$archive" "$headers_cache/v1.619.1.tar.gz"
 
 # Use the upstream product switches. The embedded Linux GPU renderer and Wine
 # payloads would bring additional downloads into this isolated NT baseline.
+# MESA_GALLIUM_FROM_SOURCE is an upstream option that defaults ON in this
+# configuration. Its Mesa source build has a header-path check that expects
+# libs/zlib/zlib.h under sdk/include/libernt, but this pinned revision only
+# ships it under sdk/include/reactos. The Gallium software ICD is optional for
+# the NT baseline (no GPU passthrough), so build with the upstream OFF switch
+# rather than patching the vendor tree.
 bwrap --unshare-net --die-with-parent --ro-bind / / --bind "$root" "$root" \
     --dev /dev --proc /proc --tmpfs /tmp --tmpfs /opt \
     --ro-bind "$rosbe" /opt/rosbe --chdir "$source" \
     --setenv ROSBE_DOCKER_ACTIVE 1 sh -eu -c '
         ./configure.sh --no-feeds-update -DENABLE_LXGPU=OFF \
+            -DMESA_GALLIUM_FROM_SOURCE=OFF \
             -DPREINSTALL_WINE_MONO=OFF -DPREINSTALL_WINE_GECKO=OFF
         ninja -C "$1" -j "$2" submodules
         ninja -C "$1" -j "$2" bootcd
