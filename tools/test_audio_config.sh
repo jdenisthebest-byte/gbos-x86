@@ -8,7 +8,7 @@
 # Run: sh tools/test_audio_config.sh   (needs python3 for the XML check)
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-GEN=$ROOT/usb/audio/gen_config.sh; TPL=$ROOT/usb/audio/gbos-hda-pch; DEFX=$ROOT/usb/audio/audio_default.xml
+GEN=$ROOT/usb/audio/gen_config.sh; TPL=$ROOT/usb/audio/fidebook-hda-pch; DEFX=$ROOT/usb/audio/audio_default.xml
 W=$(mktemp -d "${TMPDIR:-/tmp}/audiotest.XXXXXX"); trap 'rm -rf "$W"' EXIT
 fail=0; n=0
 ok()  { n=$((n+1)); echo "ok   $*"; }
@@ -304,14 +304,14 @@ nochk "mtl: no leftover PCH" "$C" "PCH"
 
 # ---- 6. hook.sh: card id PCH still takes the static files, and generation is guarded -------------------------------------
 H=$ROOT/usb/hook.sh
-chk "hook: PCH uses the shipped config"   "$H" 'ASRC=$G/audio/gbos-hda-pch; ADEF=$G/audio/audio_default.xml'
+chk "hook: PCH uses the shipped config"   "$H" 'ASRC=$G/audio/fidebook-hda-pch; ADEF=$G/audio/audio_default.xml'
 chk "hook: generation only for non-PCH"   "$H" 'if [ -n "$CID" ] && [ "$CID" != PCH ]; then'
 chk "hook: calls the generator"           "$H" 'sh $G/audio/gen_config.sh'
 chk "hook: clears stale sound nodes after HDA re-probe" "$H" 'rm -f /dev/snd/*'
 chk "hook: rebuilds sound nodes from sysfs after HDA re-probe" "$H" 'for _snd in /sys/class/sound/*; do'
 chk "hook: creates sound nodes with sysfs device numbers" "$H" 'mknod -m 0660 "/dev/snd/$_snd_name" c "$_snd_major" "$_snd_minor"'
-nochk "hook: no temporary early audio diagnostic service" "$H" 'gbos_audiodiag_early'
-nochk "hook: no temporary early audio diagnostic trigger" "$H" 'start gbos_audiodiag_early'
+nochk "hook: no temporary early audio diagnostic service" "$H" 'fidebook_audiodiag_early'
+nochk "hook: no temporary early audio diagnostic trigger" "$H" 'start fidebook_audiodiag_early'
 chk "hook: Surface mixer_paths only on the Surface (DMI), not on every sofsoundwire card" "$H" "grep -qi 'Surface Laptop.*7th Edition' /sys/class/dmi/id/product_name"
 chk "hook: generated config is copied into the tmpfs" "$H" 'cp -r $ASRC/. $A/$AC/'
 nochk "hook: no bind mount of the initramfs /tmp config" "$H" 'mount --bind $ASRC $A/$AC'
@@ -331,7 +331,7 @@ mkcards() { # dir; then "id|name|codec,codec" per card, in order
   done
 }
 selcheck() { # name expected_id dir
-  got=$(ASOUND=$3 gbos_audio_card | sed -n 's/^ *[0-9]* \[\([^] ]*\) *\].*/\1/p')
+  got=$(ASOUND=$3 fidebook_audio_card | sed -n 's/^ *[0-9]* \[\([^] ]*\) *\].*/\1/p')
   [ "$got" = "$2" ] && ok "card: $1 -> $got" || bad "card: $1: wanted $2, got '$got'"
 }
 mkcards $W/a1 "Generic|HD-Audio Generic|ATI_R6xx_HDMI" "Generic_1|HD-Audio Generic|Realtek_ALC255"

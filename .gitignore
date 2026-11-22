@@ -56,6 +56,8 @@ __pycache__/
 /usb/modules/
 /usb/firmware/iwlwifi-*
 !/usb/firmware/iwlwifi-9000-pu-b0-jf-b0-46.ucode
+/usb/firmware/*.bin
+/tools/rollback_*.sh
 
 # website runtime data
 /website/data/
@@ -73,3 +75,9 @@ __pycache__/
 # (the kernel only accepts a manager APK with the official signing certificate)
 /usb/ksu/manager.apk
 /usb/ksu/ksud
+
+# Local backups and build scratch
+/bluetooth-v2-backup*/
+/fidebookos-pre-rebrand-backup/
+/magicos10-s23fe/
+/tools/fidebook-setup/out/

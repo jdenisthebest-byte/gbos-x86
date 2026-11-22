@@ -86,8 +86,8 @@ test_density "2560x1440" 220
 test_density "2880x1800" 240
 test_density "3840x2160" 320
 
-# 3. Test apply_hardware_config modifying gbos.cfg
-cp "$ROOT/usb/gbos.cfg" "$W/test.cfg"
+# 3. Test apply_hardware_config modifying fidebook.cfg
+cp "$ROOT/usb/fidebook.cfg" "$W/test.cfg"
 (
   . "$ROOT/tools/detect_hardware.sh"
   DETECTED_DEVICE_MODEL="Test ThinkPad X1"

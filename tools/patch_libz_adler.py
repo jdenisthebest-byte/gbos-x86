@@ -24,6 +24,14 @@ import re, shutil, struct, sys
 GATE = re.compile(rb'\x83\x3d....\x00(\x0f\x84(....))(\xe8....)\x89\xc0\xeb.', re.S)
 SCALAR_ENTRY = bytes.fromhex('89f8' 'c1e810' '0fb7cf')    # mov %edi,%eax; shr $16,%eax; movzwl %di,%ecx
 
+# 2-bit GFNI bit-reversal sequences in deflate Huffman gen_codes (vgf2p8affineqb $0, %xmm0, %xmm1, %xmm1; shr $6):
+#   1) %r10d -> %edx (clobbers %eax): ((%r10d & 1) << 1) | ((%r10d >> 1) & 1)
+#   2) %r8d  -> %esi (clobbers %ecx): ((%r8d  & 1) << 1) | ((%r8d  >> 1) & 1)
+GFNI_REV_R10_OLD = bytes.fromhex('c4c1796eca' 'c4e3f1cec800' 'c5f97ec8' 'c0e806' '0fb6d0')
+GFNI_REV_R10_NEW = bytes.fromhex('4489d0' '4489d2' '83e001' 'd1ea' '83e201' '8d1442' '660f1f00')
+GFNI_REV_R8_OLD  = bytes.fromhex('c4c1796ec8' 'c4e3f1cec800' 'c5f97ec9' 'c0e906' '0fb6f1')
+GFNI_REV_R8_NEW  = bytes.fromhex('4489c1' '4489c6' '83e101' 'd1ee' '83e601' '8d344e' '660f1f00')
+
 
 def load_segments(d):
     phoff, = struct.unpack_from('<Q', d, 0x20)
@@ -94,7 +102,19 @@ def main():
     if st == 'unpatched':
         assert d[off:off + 2] == b'\x0f\x84'
         d[off:off + 2] = b'\x90\xe9'          # nop ; jmp rel32  (rel32 bytes unchanged: the je ended where the jmp now ends)
-        print('%s: adler32_z gate at %#x -> nop; jmp scalar' % (src, off))
+    gfni_cnt = 0
+    for old_b, new_b in ((GFNI_REV_R10_OLD, GFNI_REV_R10_NEW), (GFNI_REV_R8_OLD, GFNI_REV_R8_NEW)):
+        assert len(old_b) == len(new_b)
+        pos = 0
+        while True:
+            idx = d.find(old_b, pos)
+            if idx < 0:
+                break
+            d[idx:idx + len(old_b)] = new_b
+            gfni_cnt += 1
+            pos = idx + len(new_b)
+    if st == 'unpatched' or gfni_cnt:
+        print('%s: adler32_z gate at %#x -> scalar, %d gfni bitrev site(s) -> scalar' % (src, off, gfni_cnt))
     else:
         print('%s: already patched' % src)
     open(dst, 'wb').write(d)

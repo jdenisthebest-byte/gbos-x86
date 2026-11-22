@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # Surface Laptop 7 (Intel Lunar Lake) Camera Bridge Service
-# Sourced/started by the gbos_camera service in hook.sh.
+# Sourced/started by the fidebook_camera service in hook.sh.
 # Bridges the IPU7 raw CSI-2 MIPI sensor (/dev/media0, /dev/video0)
 # to Android's USB Camera HAL via v4l2loopback (/dev/video42).
 # Hardware sensor streaming is gated on-demand (LED only lights when an app uses the camera).
@@ -11,7 +11,7 @@ if ! grep -qi 'Surface' /sys/class/dmi/id/product_name 2>/dev/null || [ ! -e /de
 fi
 
 MODDIR="${0%/*}"
-[ -d "$MODDIR" ] || MODDIR="/postinstall/gbos/surface"
+[ -d "$MODDIR" ] || MODDIR="/postinstall/fidebook/surface"
 
 echo "=== Starting Surface Laptop 7 Camera Service ($(date)) ==="
 
@@ -25,10 +25,10 @@ if [ ! -e /dev/video42 ]; then
     for M in \
         "$MODDIR/v4l2loopback.ko" \
         "$MODDIR/modules/v4l2loopback.ko" \
-        "/postinstall/gbos/kmod/v4l2loopback.ko" \
-        "/postinstall/gbos/modules/lib/modules/$(uname -r)/kernel/drivers/media/test-drivers/v4l2loopback/v4l2loopback.ko" \
-        "/postinstall/gbos/modules/v4l2loopback.ko" \
-        "/data/adb/modules/gbos_surface_touchpad_fix/modules/v4l2loopback.ko"; do
+        "/postinstall/fidebook/kmod/v4l2loopback.ko" \
+        "/postinstall/fidebook/modules/lib/modules/$(uname -r)/kernel/drivers/media/test-drivers/v4l2loopback/v4l2loopback.ko" \
+        "/postinstall/fidebook/modules/v4l2loopback.ko" \
+        "/data/adb/modules/fidebook_surface_touchpad_fix/modules/v4l2loopback.ko"; do
         if [ -f "$M" ]; then
             echo "Loading v4l2loopback from $M"
             insmod "$M" video_nr=42 card_label="Surface Webcam" exclusive_caps=1 2>/dev/null
@@ -55,9 +55,9 @@ chmod 755 /data/local/tmp "$FAKE_DIR" "$FAKE_DIR/usb_dev" "$FAKE_DIR/usb_dev/int
 for D in \
     "$MODDIR/fake_uvc_desc.bin" \
     "$MODDIR/etc/fake_uvc_desc.bin" \
-    "/postinstall/gbos/surface/fake_uvc_desc.bin" \
-    "/postinstall/gbos/fake_uvc_desc.bin" \
-    "/data/adb/modules/gbos_surface_touchpad_fix/etc/fake_uvc_desc.bin"; do
+    "/postinstall/fidebook/surface/fake_uvc_desc.bin" \
+    "/postinstall/fidebook/fake_uvc_desc.bin" \
+    "/data/adb/modules/fidebook_surface_touchpad_fix/etc/fake_uvc_desc.bin"; do
     if [ -f "$D" ]; then
         cp -f "$D" "$FAKE_DIR/descriptors" 2>/dev/null
         chmod 644 "$FAKE_DIR/descriptors" 2>/dev/null
@@ -100,9 +100,9 @@ CAM_BIN=
 for B in \
     "$MODDIR/surface-webcam" \
     "$MODDIR/bin/surface-webcam" \
-    "/postinstall/gbos/surface/surface-webcam" \
-    "/postinstall/gbos/surface-webcam" \
-    "/data/adb/modules/gbos_surface_touchpad_fix/bin/surface-webcam"; do
+    "/postinstall/fidebook/surface/surface-webcam" \
+    "/postinstall/fidebook/surface-webcam" \
+    "/data/adb/modules/fidebook_surface_touchpad_fix/bin/surface-webcam"; do
     if [ -x "$B" ]; then
         CAM_BIN="$B"
         break

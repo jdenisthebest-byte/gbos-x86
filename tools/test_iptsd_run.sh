@@ -23,9 +23,9 @@ mkstick() { # mkstick DIR CHECK_RC : fake gbos dir with stub binaries
   printf '#!/bin/sh\necho "iptsd on $1" > "%s/ran"\nexit 0\n' "$1" > "$1/surface/iptsd"
   chmod +x "$1/surface/iptsd" "$1/surface/iptsd-check-device"
 }
-run() { # run GBOSDIR SYSDIR [extra env...]
+run() { # run DIR SYSDIR [extra env...]
   g=$1; s=$2; shift 2
-  env GBOS_G="$g" GBOS_SYS="$s" GBOS_DEV=/dev GBOS_SLEEP=0 "$@" sh "$R" 1
+  env FIDEBOOK_G="$g" FIDEBOOK_SYS="$s" FIDEBOOK_DEV=/dev FIDEBOOK_SLEEP=0 "$@" sh "$R" 1
 }
 
 # 1. touchpad present, one other HID device
@@ -33,31 +33,31 @@ S=$W/sys1; G=$W/g1
 mkdev $S hidraw0 0003:000004F2:0000B6B7 "USB Camera"
 mkdev $S hidraw1 0018:0000045E:00000C9F "MSHW0264:00 045E:0C9F"
 mkstick $G 0
-run $G $S GBOS_ONCE=1; rc=$?
+run $G $S FIDEBOOK_ONCE=1; rc=$?
 [ $rc = 0 ] && ok "touchpad present: exit 0" || bad "touchpad present: exit $rc"
 grep -q 'iptsd on /dev/hidraw1' $G/ran 2>/dev/null && ok "iptsd started on /dev/hidraw1 (not on the camera's hidraw0)" || bad "iptsd not started on hidraw1: $(cat $G/ran 2>&1)"
 grep -q 'iptsd exited rc=0' $G/logs/boot-1/iptsd.txt && ok "exit status of iptsd logged correctly" || bad "rc not logged: $(cat $G/logs/boot-1/iptsd.txt)"
 
 # 2. check-device rejects the node
 G=$W/g2; mkstick $G 1
-run $G $S GBOS_ONCE=1; rc=$?
+run $G $S FIDEBOOK_ONCE=1; rc=$?
 [ $rc = 1 ] && [ ! -e $G/ran ] && ok "rejected by iptsd-check-device: iptsd not started" || bad "rejected case: rc=$rc ran=$(cat $G/ran 2>&1)"
 
 # 3. no such touchpad on this machine
 S=$W/sys3; mkdev $S hidraw0 0003:000004F2:0000B6B7 "USB Camera"
 G=$W/g3; mkstick $G 0
-run $G $S GBOS_WAIT=0; rc=$?
+run $G $S FIDEBOOK_WAIT=0; rc=$?
 [ $rc = 0 ] && grep -q 'giving up' $G/logs/boot-1/iptsd.txt && [ ! -e $G/ran ] && ok "other laptop: gives up with exit 0, iptsd never started" || bad "other laptop: rc=$rc"
 
 # 4. binaries missing
 G=$W/g4; mkdir -p $G/logs/boot-1
-run $G $S GBOS_WAIT=0; rc=$?
+run $G $S FIDEBOOK_WAIT=0; rc=$?
 [ $rc = 0 ] && [ ! -e $G/logs/boot-1/iptsd.txt ] && ok "no surface/iptsd on the stick: exit 0, no log" || bad "no binaries: rc=$rc"
 
 # 5. hook.sh / syntax
 H=$ROOT/usb/hook.sh
-awk '/^service gbos_iptsd /{f=1} f&&/oneshot/{print "yes"; exit} f&&/^$/{exit}' "$H" | grep -q yes && ok "hook: gbos_iptsd is oneshot" || bad "hook: gbos_iptsd service not oneshot"
-grep -qF 'start gbos_iptsd' "$H" && ok "hook: gbos_iptsd is started" || bad "hook: gbos_iptsd never started"
+awk '/^service fidebook_iptsd /{f=1} f&&/oneshot/{print "yes"; exit} f&&/^$/{exit}' "$H" | grep -q yes && ok "hook: fidebook_iptsd is oneshot" || bad "hook: fidebook_iptsd service not oneshot"
+grep -qF 'start fidebook_iptsd' "$H" && ok "hook: fidebook_iptsd is started" || bad "hook: fidebook_iptsd never started"
 sh -n "$R" && sh -n "$H" && ok "sh -n iptsd-run.sh hook.sh" || bad "syntax"
 
 echo "$n checks, $fail failed"

@@ -23,6 +23,12 @@ FAMILIES = {
           bytes.fromhex('4889e0' '53' '55' '4154' '4155' '4156' '4989f8' '4883ec48' '4989f1' '4883e4c0' '4989d2')),
 }
 
+# BoringSSL OPENSSL_cpuid_setup non-AVX-512 leaf-7 ECX mask:
+# Clears GFNI (bit 8) | VAES (bit 9) | VPCLMULQDQ (bit 10) when AVX-512 is absent (Zen 1/2/3, Whiskey Lake, Alder Lake)
+# so BoringSSL selects 1-cycle native hardware 128-bit AES-NI + PCLMULQDQ instead of trapping #UD 25M+ times on 256-bit VAES!
+BSSL_CPUID_OLD = bytes.fromhex('4181e0ffffdc23' '89f3' '81e3bda7ffff' '41f6c6e6' '0f44de')
+BSSL_CPUID_NEW = bytes.fromhex('4181e0ffffdc23' '89f3' '81e3bda0ffff' '41f6c6e6' '0f44de')
+
 
 def load_segments(d):
     phoff, = struct.unpack_from('<Q', d, 0x20)
@@ -91,16 +97,22 @@ def main():
         return 0
     src, dst = sys.argv[1:3]
     d, patches, un, st = plan(src)
-    if st != 'ok':
+    if st != 'ok' and BSSL_CPUID_OLD not in d and BSSL_CPUID_NEW not in d:
         if src != dst:
             shutil.copyfile(src, dst)
         return 0
     d = bytearray(d)
     for eo, so in patches:
         d[eo:eo + 5] = b'\xe9' + struct.pack('<i', so - (eo + 5))
+    cpuid_cnt = 0
+    if d.count(BSSL_CPUID_OLD) == 1:
+        idx = d.find(BSSL_CPUID_OLD)
+        d[idx:idx + len(BSSL_CPUID_OLD)] = BSSL_CPUID_NEW
+        cpuid_cnt = 1
     open(dst, 'wb').write(d)
     shutil.copymode(src, dst)
-    print('%s: redirected %d shaext function(s)%s' % (src, len(patches), ', %d UNMATCHED' % len(un) if un else ''))
+    print('%s: redirected %d shaext function(s), %d vaes/vpclmul cpuid mask(s)%s' %
+          (src, len(patches), cpuid_cnt, ', %d UNMATCHED' % len(un) if un else ''))
     return 3 if un else 0
 
 

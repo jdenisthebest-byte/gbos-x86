@@ -1,130 +1,183 @@
 #!/system/bin/sh
-# GBOS System, Performance, RAM and CPU Optimization
-# Configured for PC hardware running gbOS86
+# FideBookOS 1.25 hardware tuning and conservative desktop visual defaults.
 
-sleep 4
-
-# ==============================================================================
-# 1. HARDWARE & CPU PERFORMANCE
-# ==============================================================================
-# Set CPU governor to maximum performance to prevent throttling on software rendering
-for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
-    echo performance > "$g" 2>/dev/null
-done
-for g in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do
-    echo performance > "$g" 2>/dev/null
-done
-
-# Disable USB autosuspend on mice/keyboards so there is no wake latency
-for d in /sys/bus/usb/devices/*/power/control; do
-    echo on > "$d" 2>/dev/null
-done
-
-# Ensure all cpusets are valid for the actual online CPU count (e.g. 0-3 on a 4-thread CPU)
-# Google's powerhint assumes 8 cores (4-7) which fails with EINVAL and starves background tasks
-NUM_CPUS=$(nproc 2>/dev/null || echo 4)
-VALID_CPUS="0-$((NUM_CPUS - 1))"
-for cs in /dev/cpuset/*/cpus /dev/cpuset/cpus; do
-    echo "$VALID_CPUS" > "$cs" 2>/dev/null
-done
-setprop vendor.sys_tuner.disable_cpuset_config true
-
-# Stop OEM proprietary touchpad inhibitor if it is spinning in a 1-second busy loop
-stop touchpad-inhibitor 2>/dev/null
-
-# Suppress drmhwc 60 FPS gamma log spam that causes SurfaceFlinger frame pacing jitter
-setprop log.tag.drmhwc WARN
-setprop persist.log.tag.drmhwc WARN
-
-# ==============================================================================
-# 2. DISABLE WINDOW BLURS & STREAMLINE ANIMATIONS
-# ==============================================================================
-# Only while the CPU composites (hook.sh sets ro.gbos.software_rendering=1 then). With a hardware GPU the animations and blur stay at
-# Google's defaults: forcing them off on every boot (builds from 2026-11-04) made the UI look broken and overrode the user's settings.
-if [ "$(getprop ro.gbos.software_rendering)" = 1 ]; then
-    settings put global disable_window_blurs 1 2>/dev/null
-    cmd window disable-blur 1 2>/dev/null
-    setprop persist.sys.sf.disable_blurs 1 2>/dev/null
-    settings put global window_animation_scale 0 2>/dev/null
-    settings put global transition_animation_scale 0 2>/dev/null
-    settings put global animator_duration_scale 0 2>/dev/null
-elif [ "$(getprop persist.gbos.anim_restored)" != 1 ]; then
-    # One-time repair for installs that already got the values above written into /data by the 2026-11-04 builds.
-    settings put global disable_window_blurs 0 2>/dev/null
-    cmd window disable-blur 0 2>/dev/null
-    setprop persist.sys.sf.disable_blurs 0 2>/dev/null
-    settings put global window_animation_scale 1 2>/dev/null
-    settings put global transition_animation_scale 1 2>/dev/null
-    settings put global animator_duration_scale 1 2>/dev/null
-    setprop persist.gbos.anim_restored 1 2>/dev/null
+if [ -n "${FIDEBOOK_BOOT_POLICY_HELPER:-}" ]; then
+    if [ -r "$FIDEBOOK_BOOT_POLICY_HELPER" ]; then
+        . "$FIDEBOOK_BOOT_POLICY_HELPER"
+    else
+        echo "optimize: boot_policy.sh unavailable; leaving boot policy unchanged" >&2
+        exit 1
+    fi
+elif [ -r /postinstall/fidebook/boot_policy.sh ]; then
+    . /postinstall/fidebook/boot_policy.sh
+elif [ -r "$(dirname "$0")/boot_policy.sh" ]; then
+    . "$(dirname "$0")/boot_policy.sh"
+else
+    echo "optimize: boot_policy.sh unavailable; leaving boot policy unchanged" >&2
+    exit 1
 fi
 
-# ==============================================================================
-# 3. DISABLE SWAP (Protects storage from wear, latency spikes, and stalls)
-# ==============================================================================
-swapoff -a 2>/dev/null
-if [ -e /sys/block/zram0/reset ]; then
-    echo 1 > /sys/block/zram0/reset 2>/dev/null
+# Keep the standalone governor block intact for the existing fake-sysfs tests.
+fidebook_optimize_governor() {
+# Software rendering needs CPU throughput. Hardware GPUs share the APU's
+# thermal budget, so prefer schedutil + balance_performance there.
+if [ "$(getprop ro.fidebook.software_rendering)" = 1 ]; then
+    for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+        echo performance > "$g" 2>/dev/null
+    done
+    for e in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do
+        echo performance > "$e" 2>/dev/null
+    done
+else
+    AVAIL_GOV=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors 2>/dev/null)
+    TARGET_GOV=performance
+    case " $AVAIL_GOV " in
+        *" schedutil "*) TARGET_GOV=schedutil ;;
+        *" ondemand "*)  TARGET_GOV=ondemand ;;
+    esac
+    for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+        echo "$TARGET_GOV" > "$g" 2>/dev/null
+    done
+    for e in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do
+        echo balance_performance > "$e" 2>/dev/null || echo performance > "$e" 2>/dev/null
+    done
 fi
-rm -rf /data/per_boot/zram_swap /data/vendor/swap 2>/dev/null
+}
 
-sysctl -w vm.swappiness=0 2>/dev/null
-sysctl -w vm.dirty_background_ratio=5 2>/dev/null
-sysctl -w vm.dirty_ratio=10 2>/dev/null
-sysctl -w vm.vfs_cache_pressure=100 2>/dev/null
+fidebook_optimize_hardware() {
+    fidebook_optimize_governor
+    # Prevent Realtek/AMD HDA audio codec 1-second sleep speaker pop/click.
+    if [ -w /sys/module/snd_hda_intel/parameters/power_save ]; then
+        echo 0 > /sys/module/snd_hda_intel/parameters/power_save 2>/dev/null
+    fi
 
-# ==============================================================================
-# 4. OPTIMIZE HEADLESS USER 0 (Frees 2.5 - 3.0 GB of RAM)
-# User 0 is headless (system only); User 10 is the interactive human user.
-# Disable duplicate client apps & Google services in User 0 ONLY.
-# User 10 remains 100% untouched so the user can run all apps normally.
-# ==============================================================================
-USER0_BLOAT="
-com.google.android.apps.messaging
-com.google.android.apps.photos
-com.google.android.youtube
-com.google.android.keep
-com.google.android.apps.recorder
-com.google.android.apps.bard
-com.google.android.retaildemo
-com.google.android.federatedcompute
-com.google.android.ondevicepersonalization.services
-com.google.android.aicore
-com.google.android.marvin.talkback
-com.google.android.googlequicksearchbox
-com.android.vending
-com.android.chrome
-"
-for pkg in $USER0_BLOAT; do
-    am force-stop --user 0 "$pkg" 2>/dev/null
-    pm disable-user --user 0 "$pkg" 2>/dev/null
-done
+    # Preserve the working Radeon/Intel low-latency DPM / SMU clock ramp tuning.
+    for gcard in /sys/class/drm/card[0-9]/device; do
+        [ -d "$gcard" ] || continue
+        echo on > "$gcard/power/control" 2>/dev/null
+        if [ -w "$gcard/power_dpm_force_performance_level" ]; then
+            echo auto > "$gcard/power_dpm_force_performance_level" 2>/dev/null
+        fi
+        if [ -w "$gcard/pp_power_profile_mode" ]; then
+            echo 1 > "$gcard/pp_power_profile_mode" 2>/dev/null
+        fi
+    done
 
-# ==============================================================================
-# 5. DISABLE GLOBAL SYSTEM BLOATWARE & TELEMETRY (For All Users)
-# Things that serve zero purpose on a laptop PC (retail demo, telemetry trackers)
-# ==============================================================================
-GLOBAL_BLOAT="
-com.google.android.retaildemo
-com.google.android.federatedcompute
-com.google.android.ondevicepersonalization.services
-com.google.android.snapshotservice
-com.android.simappdialog
-com.android.emergency
-com.android.eyedropper
-"
-for pkg in $GLOBAL_BLOAT; do
-    am force-stop "$pkg" 2>/dev/null
-    pm disable-user --user 10 "$pkg" 2>/dev/null
-done
+    sysctl -w kernel.timer_migration=0 2>/dev/null
+    sysctl -w kernel.sched_autogroup_enabled=1 2>/dev/null
+    sysctl -w kernel.printk="3 3 1 3" 2>/dev/null
 
-# ==============================================================================
-# 6. SUPPORT USER BACKGROUND PROCESSES & MULTITASKING (User 10)
-# ==============================================================================
-setprop persist.sys.max_cached_processes 64
-setprop ro.sys.fw.bg_apps_limit 64
-setprop sys.use_fifo_ui 1
+    # Avoid wake latency on input/Bluetooth peripherals.
+    for d in /sys/bus/usb/devices/*/power/control; do
+        echo on > "$d" 2>/dev/null
+    done
 
-pm grant --user 10 com.google.ambient.streaming android.permission.ACCESS_LOCAL_NETWORK 2>/dev/null
+    # Non-rotational flash storage only.
+    for q in /sys/block/nvme*n*/queue /sys/block/mmcblk*/queue /sys/block/sd*/queue; do
+        [ -d "$q" ] || continue
+        [ "$(cat "$q/rotational" 2>/dev/null)" = "0" ] || continue
+        echo 2 > "$q/rq_affinity" 2>/dev/null
+        echo 0 > "$q/nomerges" 2>/dev/null
+        echo 256 > "$q/read_ahead_kb" 2>/dev/null
+        echo 0 > "$q/iostats" 2>/dev/null
+    done
 
-sync
+    NUM_CPUS=$(nproc 2>/dev/null || echo 4)
+    VALID_CPUS="0-$((NUM_CPUS - 1))"
+    for cs in /dev/cpuset/*/cpus /dev/cpuset/cpus; do
+        echo "$VALID_CPUS" > "$cs" 2>/dev/null
+    done
+    setprop vendor.sys_tuner.disable_cpuset_config true
+    stop touchpad-inhibitor 2>/dev/null
+    setprop log.tag.drmhwc WARN
+    setprop persist.log.tag.drmhwc WARN
+}
+
+fidebook_prepare_visual_files() {
+    # These paths also let source-only tests use private temporary directories.
+    _opt_local=${FIDEBOOK_LOCAL_DIR:-/data/local}
+    _opt_tmp=${FIDEBOOK_TMP_DIR:-/data/local/tmp}
+    _opt_oobe=${FIDEBOOK_OOBE_DIR:-/data/local/tmp/fidebook_oobe}
+    mkdir -p -m 0777 "$_opt_local" "$_opt_tmp" "$_opt_oobe" 2>/dev/null
+    chmod 0777 "$_opt_local" "$_opt_oobe" 2>/dev/null
+    chmod 01777 "$_opt_tmp" 2>/dev/null
+    _opt_wp=${FIDEBOOK_WALLPAPER:-/postinstall/fidebook/branding/wallpaper.jpg}
+    _opt_wp_tmp=${FIDEBOOK_WALLPAPER_TMP:-/data/local/tmp/fidebook_wallpaper.jpg}
+    if [ -f "$_opt_wp" ] && [ ! -e "$_opt_wp_tmp" ]; then
+        cp "$_opt_wp" "$_opt_wp_tmp" 2>/dev/null || return 1
+        chmod 0644 "$_opt_wp_tmp" 2>/dev/null
+    fi
+}
+
+fidebook_default_wallpaper() (
+    _opt_user=$(fidebook_current_ui_user) || return 1
+    _opt_wp=${FIDEBOOK_WALLPAPER:-/postinstall/fidebook/branding/wallpaper.jpg}
+    _opt_user_dir=${FIDEBOOK_USER_SYSTEM_DIR:-/data/system/users}/$_opt_user
+    [ -f "$_opt_wp" ] && [ -d "$_opt_user_dir" ] || return 0
+    # Per-user evidence wins over a global revision/stamp. Never replace an
+    # existing image, lock wallpaper, or live-wallpaper metadata on an update.
+    for _opt_file in wallpaper wallpaper_orig wallpaper_lock wallpaper_lock_orig wallpaper_info.xml .fidebook_wallpaper_set; do
+        [ ! -e "$_opt_user_dir/$_opt_file" ] || return 0
+    done
+    cp "$_opt_wp" "$_opt_user_dir/wallpaper_orig" 2>/dev/null || return 1
+    cp "$_opt_wp" "$_opt_user_dir/wallpaper" 2>/dev/null || return 1
+    chown system:system "$_opt_user_dir/wallpaper_orig" "$_opt_user_dir/wallpaper" 2>/dev/null
+    chmod 0600 "$_opt_user_dir/wallpaper_orig" "$_opt_user_dir/wallpaper" 2>/dev/null
+    restorecon "$_opt_user_dir/wallpaper_orig" "$_opt_user_dir/wallpaper" 2>/dev/null
+    : > "$_opt_user_dir/.fidebook_wallpaper_set"
+)
+
+fidebook_optimize_visual_policy() (
+    fidebook_current_ui_user >/dev/null || return 1
+    _opt_result=0
+    fidebook_sync_liquid_glass_rros || _opt_result=1
+    fidebook_default_wallpaper || _opt_result=1
+
+    # Only absent settings get defaults, including on software rendering. Do not
+    # guess whether an existing animation/blur value came from us or the user.
+    if [ "$(getprop ro.fidebook.software_rendering)" = 1 ]; then
+        _opt_blurs=1
+        _opt_animation=0
+    else
+        _opt_blurs=0
+        _opt_animation=0.85
+    fi
+    fidebook_default_global_setting disable_window_blurs "$_opt_blurs" || _opt_result=1
+    for _opt_key in window_animation_scale transition_animation_scale animator_duration_scale; do
+        fidebook_default_global_setting "$_opt_key" "$_opt_animation" || _opt_result=1
+    done
+    fidebook_desktop_defaults || _opt_result=1
+    for _opt_prop in persist.wm.debug.predictive_back persist.wm.debug.predictive_back_anim; do
+        _opt_value=$(getprop "$_opt_prop" 2>/dev/null) || { _opt_result=1; continue; }
+        if [ -z "$_opt_value" ]; then
+            setprop "$_opt_prop" 1 2>/dev/null || _opt_result=1
+        fi
+    done
+    return "$_opt_result"
+)
+
+fidebook_optimize_main() {
+    sleep 3
+    fidebook_optimize_hardware
+    fidebook_prepare_visual_files
+    fidebook_optimize_visual_policy || true
+    # One-time undo of the pre-R3 optimizer's own `disable-user` list (Messages /
+    # phone link, Gemini, Google app, AICore, ...): only that exact list, only
+    # packages still in the DISABLED_USER state it set, then never again.
+    fidebook_restore_legacy_disabled || true
+
+    # Android's configured memory owner (mmd/LMKD) owns swap, zram, VM policy,
+    # and cached-process limits. Do not tear down live swap or remove its files.
+    # hook.sh must separately bound/validate any vendor mmd configuration before
+    # enabling it; not interfering here does NOT opt into vendor disk swap.
+    #
+    # Otherwise packages, permissions, networking, Data Saver and metered-network
+    # choices remain Android/user-managed. There is no unattended debloat path.
+    setprop sys.use_fifo_ui 1
+    sync
+}
+
+# Tests source the real policy functions without executing hardware tuning.
+if [ "${FIDEBOOK_OPTIMIZE_LIBRARY_ONLY:-0}" != 1 ]; then
+    fidebook_optimize_main "$@"
+fi

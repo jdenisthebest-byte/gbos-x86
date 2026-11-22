@@ -73,7 +73,7 @@ EOF
 chmod 755 "$W/bin_pm" "$W/bin_dmesg"
 mkdir -p "$W/bin"
 mv "$W/bin_pm" "$W/bin/pm"; mv "$W/bin_dmesg" "$W/bin/dmesg"
-sed -e "s#^G=/postinstall/gbos#G=$W/stick/gbos#" \
+sed -e "s#^G=/postinstall/fidebook#G=$W/stick/gbos#" \
     -e "s#^N=\$1#N=1#" \
     -e "s#/data/local/tmp#$W/tmp#g" \
     -e "s#/data/adb#$W/data/adb#g" \
@@ -104,10 +104,10 @@ grep -q "pm install" "$W/out3.txt" && bad "KSU_MANAGER=0: pm install ran" || ok 
 
 # --- 3. the hook service ---------------------------------------------------------------------------
 H=$ROOT/usb/hook.sh
-grep -qF "service gbos_ksu" "$H" && ok "hook: the gbos_ksu service exists" || bad "hook: no gbos_ksu service"
-grep -qF "start gbos_ksu" "$H" && ok "hook: gbos_ksu is started" || bad "hook: gbos_ksu is never started"
-[ "$(grep -cF 'start gbos_ksu' "$H")" = 2 ] && ok "hook: started at post-fs-data and after boot_completed" \
-  || bad "hook: gbos_ksu should run twice (ksud early, the manager app when pm works)"
+grep -qF "service fidebook_ksu" "$H" && ok "hook: the fidebook_ksu service exists" || bad "hook: no fidebook_ksu service"
+grep -qF "start fidebook_ksu" "$H" && ok "hook: fidebook_ksu is started" || bad "hook: fidebook_ksu is never started"
+[ "$(grep -cF 'start fidebook_ksu' "$H")" = 2 ] && ok "hook: started at post-fs-data and after boot_completed" \
+  || bad "hook: fidebook_ksu should run twice (ksud early, the manager app when pm works)"
 sh -n "$H" && ok "sh -n hook.sh" || bad "syntax error in hook.sh"
 
 # --- 4. the kernel side ---------------------------------------------------------------------------

@@ -11,7 +11,7 @@ import re
 import sys
 
 OVERRIDES = {
-    'LOCALVERSION': '"-gbos-whl"', 'LOCALVERSION_AUTO': 'n',
+    'LOCALVERSION': '"-fidebook"', 'LOCALVERSION_AUTO': 'n',
     # Gen9.5 graphics: xe.ko only supports Gen12+, so build i915.
     'DRM_I915': 'm', 'DRM_SIMPLEDRM': 'y', 'SYSFB_SIMPLEFB': 'y',
     # Let rebuilt modules use any export (GBRUNCH found the trimmed list too small).
@@ -127,6 +127,9 @@ _y('MMC', 'USB_VIDEO_CLASS')
 _m('MMC_SDHCI', 'MMC_SDHCI_PCI', 'MMC_REALTEK_PCI', 'MISC_RTSX_PCI', 'MISC_RTSX_USB', 'R8169', 'E1000E', 'IGC',
    'IGB', 'R8152', 'USB_USBNET', 'USB_NET_CDCETHER', 'USB_RTL8152', 'USB_NET_AX88179_178A', 'USB_NET_CDC_NCM')
 # Audio: every common HDA codec, plus SOF for machines with DMIC/SoundWire (HDA is still preferred when it works).
+# Mendocino laptops such as the Acer Aspire A315-24P use the Yellow Carp
+# ACP6x driver for the built-in digital microphone alongside Realtek HDA.
+_m('SND_SOC_AMD_ACP6x', 'SND_SOC_AMD_YC_MACH')
 _m('SND_HDA_CODEC_CIRRUS', 'SND_HDA_CODEC_CS420X', 'SND_HDA_CODEC_CS421X', 'SND_HDA_CODEC_CS8409', 'SND_HDA_CODEC_CONEXANT',
    'SND_HDA_CODEC_SIGMATEL', 'SND_HDA_CODEC_VIA', 'SND_HDA_CODEC_ANALOG', 'SND_HDA_CODEC_CMEDIA', 'SND_HDA_CODEC_SI3054',
    'SND_HDA_CODEC_SENARYTECH', 'SND_HDA_CODEC_CA0132', 'SND_HDA_SCODEC_CS35L41_I2C', 'SND_HDA_SCODEC_CS35L56_I2C',

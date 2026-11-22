@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # aidiag.sh N: AI-feature diagnostics (Magic Pointer "Gemini is not available", AICore). Run by the
-# gbos_aidiag service from gbos.rc. Writes logs/boot-N/ai-1.txt (90 s after boot) and ai-2.txt (4 min).
+# fidebook_aidiag service from fidebook.rc. Writes logs/boot-N/ai-1.txt (90 s after boot) and ai-2.txt (4 min).
 #
 # What it answers:
 #  - does AICore's uid (10107) resolve Google hosts, as the Gemini/Private-Compute uid (as.oss, 10118) does?
@@ -8,7 +8,7 @@
 #  - does AICore hold INTERNET / is its uid blocked by connectivity or the PCC sandbox?
 #  - which AI system features, services and Phenotype flags are present?
 N=$1
-L=/postinstall/gbos/logs/boot-$N
+L=/postinstall/fidebook/logs/boot-$N
 H=ondevicesafety-pa.googleapis.com
 
 run() {
@@ -22,7 +22,7 @@ run() {
     # DNS and ICMP as each uid, through the same resolver path the apps use. Services are started
     # here (not inline) because only init can switch uid and keep the right SELinux context.
     for u in 10107 10118 10119 2000; do : > /dev/aidns_$u.txt; chmod 666 /dev/aidns_$u.txt; done
-    for u in 10107 10118 10119 2000; do start gbos_aidns_$u; done
+    for u in 10107 10118 10119 2000; do start fidebook_aidns_$u; done
     sleep 15
     for u in 10107 10118 10119 2000; do echo "== ping $H as uid $u"; cat /dev/aidns_$u.txt; done
     echo "== resolver, as root"; ping -c 1 -W 5 $H

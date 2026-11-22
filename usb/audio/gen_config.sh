@@ -1,8 +1,8 @@
 #!/bin/sh
 # Generate the dras audio config for an ALSA card that is not "PCH" (called by hook.sh; tested by tools/test_audio_config.sh).
 #   gen_config.sh TEMPLATE_DIR DEFAULT_XML OUT_ROOT NAME CID CNAME
-#     TEMPLATE_DIR  gbos/audio/gbos-hda-pch (audio_config.xml, mixer_paths.xml, volume_curves.xml)
-#     DEFAULT_XML   gbos/audio/audio_default.xml
+#     TEMPLATE_DIR  fidebook/audio/fidebook-hda-pch (audio_config.xml, mixer_paths.xml, volume_curves.xml)
+#     DEFAULT_XML   fidebook/audio/audio_default.xml
 #     OUT_ROOT      writes OUT_ROOT/NAME/*.xml and OUT_ROOT/audio_default.xml
 #     CID, CNAME    ALSA card id (/proc/asound/cards "[id]") and short name (the text after " - "; also the prefix of the
 #                   card's input devices: "<name> Headphone")
@@ -29,7 +29,7 @@ CN_E=$(esc "$CNAME"); CID_E=$(esc "$CID")
 
 rm -rf "$O"; mkdir -p "$OUT"; cp -r "$T" "$O"
 for f in "$O"/*.xml; do sedi "$f" -e "s/HDA Intel PCH/$CN_E/g" -e "s/PCH/$CID_E/g"; done
-sed "s/<soundcard>PCH/<soundcard>$CID_E/; s#gbos-hda-pch#$AC#" "$DEFX" > "$OUT/audio_default.xml"
+sed "s/<soundcard>PCH/<soundcard>$CID_E/; s#fidebook-hda-pch#$AC#" "$DEFX" > "$OUT/audio_default.xml"
 
 # --- PCM layout of this card -------------------------------------------------------------------------------------------
 CARDNO=$(sed -n "s/^ *\([0-9][0-9]*\) \[$CID_E *\].*/\1/p" "$ASOUND/cards" 2>/dev/null | head -n 1)
