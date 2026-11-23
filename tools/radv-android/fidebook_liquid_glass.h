@@ -180,7 +180,7 @@ fidebook_liquid_glass_level(void)
    return 2;
 }
 
-/* Frosted backdrop radius: level defaults 5/10/16 px at 1080p, runtime override
+/* Frosted backdrop radius: level defaults 2/4/6 px at 1080p, runtime override
  * persist.fidebook.liquid_glass_blur (px, 0 disables blur). Scales with panel height. */
 static int
 fidebook_glass_blur_px(int level, uint32_t height)
@@ -195,7 +195,7 @@ fidebook_glass_blur_px(int level, uint32_t height)
       if (env && env[0])
          px = atoi(env);
       else
-         px = (level >= 3) ? 16 : ((level <= 1) ? 5 : 10);
+         px = (level >= 3) ? 6 : ((level <= 1) ? 2 : 4);
    }
    if (px <= 0)
       return 0;

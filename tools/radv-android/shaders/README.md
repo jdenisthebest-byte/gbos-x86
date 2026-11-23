@@ -58,9 +58,10 @@ space and channel order; these shaders do not discover Android layer transforms.
   Output alpha is always preserved. Do not alias output to any input.
 
 The SDF meniscus, convex dome, Snell IOR 1.54, inner QS menisci and directional
-Fresnel/specular rims remain. Dispersion is subtle (0.985/1/1.015), rather than
-0.80/1/1.22. Optional blur uses a fixed five-tap cross, with centre-only chromatic
-splitting: at most seven bilinear evaluations, independent of radius. Pixel
+Fresnel/specular rims shape the distortion. The depth setting also scales
+red and blue displacement around green by 4%, 9%, or 15%. Optional blur uses a
+five-tap cross and preserves 72% of the dispersed centre. There are at most
+seven bilinear evaluations, independent of radius. Pixel
 positions use centres (`p + 0.5`); bilinear integer-image reads subtract `0.5`
 before `floor`/`fract`, then clamp at the image edges.
 
