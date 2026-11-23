@@ -78,6 +78,8 @@ fidebook_glass_forget_scratch(VkImage handle)
 }
 
 struct fidebook_glass_ctx {
+   bool logged_submit;
+   bool logged_no_overlay;
    simple_mtx_t mtx;
    bool init_failed;
    bool in_submit;
@@ -1024,6 +1026,10 @@ radv_QueueSubmit2(VkQueue _queue, uint32_t submitCount, const VkSubmitInfo2 *pSu
    }
 
    if (ctx->pending_count == 0) {
+      if (!ctx->logged_no_overlay) {
+         ctx->logged_no_overlay = true;
+         __android_log_write(ANDROID_LOG_INFO, "FideBookGlass", "SurfaceFlinger client target seen without a tagged glass layer");
+      }
       ctx->pending_bg = NULL;
       simple_mtx_unlock(&ctx->mtx);
       return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);
@@ -1041,6 +1047,11 @@ radv_QueueSubmit2(VkQueue _queue, uint32_t submitCount, const VkSubmitInfo2 *pSu
    if (glass_cb == VK_NULL_HANDLE) {
       simple_mtx_unlock(&ctx->mtx);
       return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);
+   }
+
+   if (!ctx->logged_submit) {
+      ctx->logged_submit = true;
+      __android_log_write(ANDROID_LOG_INFO, "FideBookGlass", "SurfaceFlinger recorded the glass pass for a tagged layer");
    }
 
    uint32_t orig_cb_cnt = pSubmits[match_s].commandBufferInfoCount;

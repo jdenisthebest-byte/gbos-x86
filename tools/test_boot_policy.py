@@ -84,7 +84,10 @@ elif name == 'cmd':
                 prefix = '[x]' if enabled is True else '[ ]' if enabled is False else '---'
                 print(prefix, package)
     elif len(a) == 5 and a[0] == 'overlay' and a[1] in ('enable', 'disable') and a[2] == '--user':
-        if a[3] != s['user'] or a[4] not in s['overlays'][a[3]]:
+        system_ui_overlay = a[3] == '0' and a[4] in (
+            'org.fidebookos.glass.framework', 'org.fidebookos.glass.systemui',
+        )
+        if (a[3] != s['user'] and not system_ui_overlay) or a[4] not in s['overlays'][a[3]]:
             unexpected()
         if not s.get('overlay_ready', True) or s.get('overlay_write_fail', False):
             sys.exit(1)
@@ -300,7 +303,7 @@ class BootPolicyTest(unittest.TestCase):
                 self.run_policy("fidebook_current_ui_user", success=False, source="helper")
         self.assertEqual(self.overlay_writes(), [])
 
-    def test_optimizer_targets_only_current_ui_user(self):
+    def test_optimizer_targets_the_desktop_and_system_ui_users(self):
         for headless, user in (("true", "10"), ("true", "23"), ("false", "0"), ("false", "11")):
             with self.subTest(headless=headless, user=user):
                 state = copy.deepcopy(self.initial)
@@ -311,7 +314,8 @@ class BootPolicyTest(unittest.TestCase):
                 after = self.state()
                 for target in self.users:
                     for overlay in GLASS:
-                        self.assertEqual(after["overlays"][target][overlay], target != user)
+                        changed = target == user or (target == "0" and overlay != GLASS[1])
+                        self.assertEqual(after["overlays"][target][overlay], not changed)
                     for overlay in BRANDING + ["org.example.user.overlay"]:
                         self.assertEqual(after["overlays"][target][overlay], state["overlays"][target][overlay])
                 self.assertEqual(after["props"]["persist.fidebook.rro_rev"], "old")
@@ -322,6 +326,16 @@ class BootPolicyTest(unittest.TestCase):
         self.assertEqual(self.state(), self.initial | {"user": "0"})
         self.assertEqual(self.overlay_writes(), [])
         self.assertFalse((self.user_root / "0/wallpaper").exists())
+
+    def test_boot_repairs_disabled_system_ui_overlays_for_user_zero(self):
+        state = copy.deepcopy(self.initial)
+        state["overlays"]["0"].update({name: False for name in GLASS})
+        self.set_state(state)
+        self.run_policy("fidebook_sync_liquid_glass_rros; fidebook_sync_liquid_glass_rros")
+        self.assertEqual(self.state()["overlays"]["0"], state["overlays"]["0"] | {
+            GLASS[0]: True, GLASS[2]: True,
+        })
+        self.assertEqual(len(self.overlay_writes()), 2)
 
     def test_explicit_glass_aliases_and_software_renderer(self):
         for choice in ("0", "off", "false", "1", "on", "true"):
@@ -383,16 +397,16 @@ class BootPolicyTest(unittest.TestCase):
         self.assertEqual(self.overlay_writes(), [])
         self.fx("LIQUID_GLASS=0\nLIQUID_GLASS_LEVEL=3\nMOTION_BLUR=off\n")
         self.run_policy("apply_live_fx")
-        self.assertEqual(len(self.overlay_writes()), 3)
+        self.assertEqual(len(self.overlay_writes()), 5)
         self.optimizer()
         self.optimizer()
-        self.assertEqual(len(self.overlay_writes()), 3)
+        self.assertEqual(len(self.overlay_writes()), 5)
         self.assertEqual(self.state()["props"]["persist.fidebook.liquid_glass"], "0")
         self.assertIn("LIQUID_GLASS=0\n", self.config.read_text())
         self.fx("LIQUID_GLASS=1\nMOTION_BLUR=ui\n")
         self.run_policy("apply_live_fx")
         self.optimizer()
-        self.assertEqual(len(self.overlay_writes()), 6)
+        self.assertEqual(len(self.overlay_writes()), 10)
         self.assertEqual(self.state()["props"]["persist.fidebook.liquid_glass"], "1")
 
     def test_wallpaper_is_per_user_and_never_overwrites_existing_state(self):

@@ -16,6 +16,7 @@
 
 #if DETECT_OS_ANDROID
 
+#include <android/log.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -44,6 +45,7 @@ bool fidebook_is_compositor_proc(void);
 struct fidebook_mblur_ctx {
    simple_mtx_t mtx;
    bool init_failed;
+   bool logged_producer;
    uint32_t width;
    uint32_t height;
    uint32_t qf_index;
@@ -589,7 +591,7 @@ radv_QueueSignalReleaseImageANDROID(VkQueue _queue, uint32_t waitSemaphoreCount,
 
    bool taskbar_glass = prod_tag == FIDEBOOK_TAG_LAUNCHER && fidebook_liquid_glass_level() > 0;
    if ((!mblur_on && !taskbar_glass) ||
-       waitSemaphoreCount == 0 ||
+       (!taskbar_glass && waitSemaphoreCount == 0) ||
        !image ||
        image->fidebook_protected ||
        (image->vk.create_flags & VK_IMAGE_CREATE_PROTECTED_BIT) ||
@@ -615,7 +617,9 @@ radv_QueueSignalReleaseImageANDROID(VkQueue _queue, uint32_t waitSemaphoreCount,
 
    uint32_t w = image->vk.extent.width;
    uint32_t h = image->vk.extent.height;
-   mblur_on = mblur_on && w >= 256 && h >= 256;
+   /* The presentation queue already orders the tint pass after prior work.
+    * Export its release fence even when the present had no wait semaphore. */
+   mblur_on = mblur_on && waitSemaphoreCount > 0 && w >= 256 && h >= 256;
    if (!fidebook_mblur_ensure_ready(device, ctx, queue->vk.queue_family_index, w, h)) {
       simple_mtx_unlock(&ctx->mtx);
       return vk_common_QueueSignalReleaseImageANDROID(_queue, waitSemaphoreCount, pWaitSemaphores, _image, pNativeFenceFd);
@@ -814,6 +818,10 @@ radv_QueueSignalReleaseImageANDROID(VkQueue _queue, uint32_t waitSemaphoreCount,
       return result;
    }
    ctx->fence_submitted[slot] = true;
+   if (taskbar_glass && !ctx->logged_producer) {
+      ctx->logged_producer = true;
+      __android_log_write(ANDROID_LOG_INFO, "FideBookGlass", "Launcher taskbar tint pass submitted");
+   }
    simple_mtx_unlock(&ctx->mtx);
 
    const VkSemaphoreGetFdInfoKHR get_fd = {

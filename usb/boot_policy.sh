@@ -116,21 +116,29 @@ fidebook_sync_liquid_glass_rros() (
     if [ "$_fbp_software" = 1 ]; then
         _fbp_action=disable
     fi
-    _fbp_list=$(cmd overlay list --user "$_fbp_user" 2>/dev/null) || return 1
+    # The main SystemUI process uses user 0 resources, even on headless
+    # installs. Launcher belongs to the active desktop user.
+    _fbp_users=$_fbp_user
+    [ "$_fbp_user" = 0 ] || _fbp_users="$_fbp_user 0"
     _fbp_plan=
-    for _fbp_overlay in org.fidebookos.glass.framework org.fidebookos.glass.launcher org.fidebookos.glass.systemui; do
-        _fbp_state=$(printf '%s\n' "$_fbp_list" | awk -v package="$_fbp_overlay" '
-            $1 == "[x]" && $2 == package { print "enable" }
-            $1 == "[" && $2 == "]" && $3 == package { print "disable" }
-        ')
-        # Missing targets, an unready overlay service, or unknown states must not
-        # turn into a blanket disable/enable. Validate every target before writes.
-        case "$_fbp_state" in enable|disable) ;; *) return 1 ;; esac
-        [ "$_fbp_state" = "$_fbp_action" ] || _fbp_plan="$_fbp_plan $_fbp_overlay"
+    for _fbp_target in $_fbp_users; do
+        _fbp_list=$(cmd overlay list --user "$_fbp_target" 2>/dev/null) || return 1
+        _fbp_names="framework systemui"
+        [ "$_fbp_target" != "$_fbp_user" ] || _fbp_names="$_fbp_names launcher"
+        for _fbp_name in $_fbp_names; do
+            _fbp_overlay=org.fidebookos.glass.$_fbp_name
+            _fbp_state=$(printf '%s\n' "$_fbp_list" | awk -v package="$_fbp_overlay" '
+                $1 == "[x]" && $2 == package { print "enable" }
+                $1 == "[" && $2 == "]" && $3 == package { print "disable" }
+            ')
+            # Validate every target before changing any overlay.
+            case "$_fbp_state" in enable|disable) ;; *) return 1 ;; esac
+            [ "$_fbp_state" = "$_fbp_action" ] || _fbp_plan="$_fbp_plan $_fbp_target:$_fbp_overlay"
+        done
     done
     _fbp_result=0
-    for _fbp_overlay in $_fbp_plan; do
-        cmd overlay "$_fbp_action" --user "$_fbp_user" "$_fbp_overlay" >/dev/null 2>&1 || _fbp_result=1
+    for _fbp_item in $_fbp_plan; do
+        cmd overlay "$_fbp_action" --user "${_fbp_item%%:*}" "${_fbp_item#*:}" >/dev/null 2>&1 || _fbp_result=1
     done
     return "$_fbp_result"
 )

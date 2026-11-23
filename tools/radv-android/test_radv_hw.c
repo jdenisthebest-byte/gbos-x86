@@ -794,7 +794,9 @@ int main(int argc, char **argv) {
         setenv("FIDEBOOK_FORCE_MBLUR", "launcher", 1);
         const uint32_t dark = 0xFF271911u, light = 0xFFFFF3EBu;
         const uint32_t icon = 0xFFF48542u, clear = 0;
-        for (int enabled = 0; enabled < 2; enabled++) {
+        for (int mode = 0; mode < 3; mode++) {
+            const int enabled = mode != 0;
+            const uint32_t waits = mode == 2 ? 0 : 1;
             setenv("FIDEBOOK_LIQUID_GLASS", enabled ? "1" : "0", 1);
             for (uint32_t y = 0; y < dock_h; y++) {
                 for (uint32_t x = 0; x < MW; x++)
@@ -819,11 +821,11 @@ int main(int argc, char **argv) {
             VkSubmitInfo present = {
                 .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
                 .commandBufferCount = 1, .pCommandBuffers = &cb0,
-                .signalSemaphoreCount = 1, .pSignalSemaphores = &render_sem,
+                .signalSemaphoreCount = waits, .pSignalSemaphores = waits ? &render_sem : NULL,
             };
             VK_CHECK(pfn_vkQueueSubmit(q0, 1, &present, VK_NULL_HANDLE));
             int out_fence_fd = -1;
-            VK_CHECK(pfn_ReleaseImg(q0, 1, &render_sem, simg, &out_fence_fd));
+            VK_CHECK(pfn_ReleaseImg(q0, waits, waits ? &render_sem : NULL, simg, &out_fence_fd));
             if (out_fence_fd >= 0) close(out_fence_fd);
             VK_CHECK(pfn_vkDeviceWaitIdle(device));
 
@@ -847,12 +849,12 @@ int main(int argc, char **argv) {
             if (px[8] != clear || px[48] != icon ||
                 px[80] != (enabled ? 0x36080504u : dark) ||
                 px[MW - 8] != (enabled ? 0x36363332u : light)) {
-                fprintf(stderr, "FAIL: taskbar alpha or icon changed incorrectly (glass=%d, dark=%08x, light=%08x)\n",
-                        enabled, px[80], px[MW - 8]);
+                fprintf(stderr, "FAIL: taskbar alpha or icon changed incorrectly (glass=%d waits=%u, dark=%08x, light=%08x)\n",
+                        enabled, waits, px[80], px[MW - 8]);
                 return 1;
             }
         }
-        puts("TaskbarAlpha: short dock VK release yields premultiplied alpha 54/255, preserves icons and OFF restores opacity");
+        puts("TaskbarAlpha: short dock release with or without a wait semaphore yields alpha 54/255, preserves icons and OFF restores opacity");
         unsetenv("FIDEBOOK_LIQUID_GLASS");
         pfn_vkDestroySemaphore(device, render_sem, NULL);
         pfn_vkDestroyImage(device, simg, NULL);

@@ -105,7 +105,7 @@ FAKE_GRALLOC_SHA=deadbeef; rv "RADV bound but gralloc SHA mismatch cancels GPU_H
 # vendor build.prop rewrite: verify BOTH Optimized Hardware AMD RADV Mode (GPU_SW=1, GPU_HW_RADV=1)
 # AND CPU SwiftShader Mode (GPU_SW=1, GPU_HW_RADV=0) AND Intel Stock Mode (GPU_SW=0).
 sed -n '/^DROP=/,/^} > \/tmp\/vendor.build.prop/p' "$HOOK" | sed "s#/new/vendor/build.prop#$T/vendor.build.prop#g; s#/tmp/vendor.build.prop#$T/out.prop#g; s#^} > .*#}#" > "$T/prop.sh"
-printf 'ro.hwui.use_vulkan=true\nvendor.hwc.drm.enable_color_pipeline=true\nvendor.hwc.use_log_gamma_lut=true\nro.sf.lcd_density=260\n' > "$T/vendor.build.prop"
+printf 'ro.hwui.use_vulkan=true\ndebug.hwui.renderer=skiagl\nvendor.hwc.drm.enable_color_pipeline=true\nvendor.hwc.use_log_gamma_lut=true\nro.sf.lcd_density=260\n' > "$T/vendor.build.prop"
 
 # 1. Hardware AMD RADV Mode (GPU_SW=1, GPU_HW_RADV=1)
 n=$((n+1))
@@ -114,6 +114,8 @@ if grep -q '^ro.fidebook.gpu_mode=radv$' "$T/out.prop" \
    && ! grep -q '^ro.fidebook.software_rendering=' "$T/out.prop" \
    && [ "$(grep -c '^ro.hwui.use_vulkan=' "$T/out.prop")" = 1 ] \
    && grep -q '^ro.hwui.use_vulkan=true$' "$T/out.prop" \
+   && [ "$(grep -c '^debug.hwui.renderer=' "$T/out.prop")" = 1 ] \
+   && grep -qx 'debug.hwui.renderer=skiavk' "$T/out.prop" \
    && grep -q '^debug.renderengine.backend=skiavkthreaded$' "$T/out.prop" \
    && grep -q '^debug.renderengine.vulkan=true$' "$T/out.prop" \
    && grep -q '^vendor.hwc.drm.enable_color_pipeline=false$' "$T/out.prop" \
@@ -131,7 +133,7 @@ fi
 # 2. Hardware AMD RADV Mode with GPU_HWUI_VULKAN=0 escape hatch
 n=$((n+1))
 ( GPU_SW=1; GPU_HW_RADV=1; GPU_HWUI_VULKAN=0; DENSITY=; DEV_NAME=FideBook; . "$T/prop.sh" > "$T/out.prop" ) 2>/dev/null
-if grep -q '^ro.hwui.use_vulkan=false$' "$T/out.prop" && grep -q '^debug.renderengine.backend=skiavkthreaded$' "$T/out.prop"; then
+if grep -qx 'ro.hwui.use_vulkan=false' "$T/out.prop" && grep -qx 'debug.hwui.renderer=skiagl' "$T/out.prop" && grep -qx 'debug.renderengine.backend=skiavkthreaded' "$T/out.prop"; then
   echo "ok   build.prop: Hardware AMD RADV mode respects GPU_HWUI_VULKAN=0"
 else
   echo "FAIL build.prop: GPU_HWUI_VULKAN=0"; cat "$T/out.prop"; fails=$((fails+1))
