@@ -51,8 +51,14 @@ shaders = (
     ("glass_detect", "glass_det.h", "fidebook_glass_detect_spv"),
     ("glass_apply", "glass_app.h", "fidebook_glass_apply_spv"),
 )
-expected = [("dims", 0), ("ov_count", 8), ("level", 12), ("bg_valid", 16),
+glass_pc = [("dims", 0), ("ov_count", 8), ("level", 12), ("bg_valid", 16),
             ("bg_swizzle", 20), ("blur_px", 24), ("reserved", 28)]
+layouts = {
+    "est": [("dims", 0)],
+    "apply": [("dims", 0), ("motion", 8), ("dock_rows", 12)],
+    "glass_detect": glass_pc,
+    "glass_apply": glass_pc,
+}
 
 def string(words):
     return struct.pack("<%dI" % len(words), *words).split(b"\0", 1)[0].decode()
@@ -84,8 +90,9 @@ def check_pc(words, name):
     members = structs[block]
     actual = [(names.get((block, i)), offsets.get((block, i)))
               for i in range(len(members))]
+    expected = layouts[name]
     if actual != expected:
-        raise SystemExit("%s: 32-byte glass PC ABI mismatch: %r" % (name, actual))
+        raise SystemExit("%s: push-constant ABI mismatch: %r" % (name, actual))
     for index, member in enumerate(members):
         typ = types[member]
         if index == 0:
@@ -94,7 +101,7 @@ def check_pc(words, name):
             typ = types[typ[1][0]]
         if typ != (21, (32, 1)):
             raise SystemExit(name + ": all PC components must be signed int32")
-    print(name + ": verified 32-byte glass PC offsets 0,8,12,16,20,24,28")
+    print(name + ": verified push-constant offsets " + ",".join(str(offset) for _, offset in actual))
 
 headers = []
 for source, header, symbol in shaders:
@@ -102,8 +109,7 @@ for source, header, symbol in shaders:
     words = struct.unpack("<%dI" % (len(data) // 4), data)
     if words[0] != 0x07230203:
         raise SystemExit("Invalid SPIR-V magic in " + source)
-    if source.startswith("glass_"):
-        check_pc(words, source)
+    check_pc(words, source)
     rows = ["    " + ", ".join("0x%08x" % w for w in words[i:i + 8]) + ","
             for i in range(0, len(words), 8)]
     text = ("// Generated from validated shaders/%s.comp; do not edit.\n" % source +

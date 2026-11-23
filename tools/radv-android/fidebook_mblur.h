@@ -32,6 +32,8 @@
 #define FIDEBOOK_TAG_SYSUI          2u
 #define FIDEBOOK_TAG_CLIENT_TARGET  3u
 
+static int fidebook_liquid_glass_level(void);
+
 extern int __system_property_get(const char *name, char *value);
 void fidebook_mblur_device_finish(struct radv_device *device);
 void fidebook_glass_device_finish(struct radv_device *device);
@@ -105,8 +107,9 @@ fidebook_get_proc_info(uint32_t *out_tag)
       return 2;
    }
    const char *force_mblur = getenv("FIDEBOOK_FORCE_MBLUR");
-   if (force_mblur && strcmp(force_mblur, "1") == 0) {
-      if (out_tag) *out_tag = 0;
+   if (force_mblur && (strcmp(force_mblur, "1") == 0 || strcmp(force_mblur, "launcher") == 0)) {
+      if (out_tag)
+         *out_tag = strcmp(force_mblur, "launcher") == 0 ? FIDEBOOK_TAG_LAUNCHER : 0;
       return 1;
    }
 
@@ -411,12 +414,13 @@ fidebook_mblur_ensure_ready(struct radv_device *device, struct fidebook_mblur_ct
       if (dt->CreateDescriptorSetLayout(dev_h, &blur_dsl_ci, NULL, &ctx->blur_dsl) != VK_SUCCESS)
          goto fail;
 
+      VkPushConstantRange apply_pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
       VkPipelineLayoutCreateInfo blur_pl_ci = {
          .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
          .setLayoutCount = 1,
          .pSetLayouts = &ctx->blur_dsl,
          .pushConstantRangeCount = 1,
-         .pPushConstantRanges = &pcr,
+         .pPushConstantRanges = &apply_pcr,
       };
       if (dt->CreatePipelineLayout(dev_h, &blur_pl_ci, NULL, &ctx->blur_pl) != VK_SUCCESS)
          goto fail;
@@ -583,13 +587,17 @@ radv_QueueSignalReleaseImageANDROID(VkQueue _queue, uint32_t waitSemaphoreCount,
    if (image && prod_tag != 0)
       fidebook_stamp_producer_bo(device, image, prod_tag);
 
-   if (!mblur_on ||
+   bool taskbar_glass = prod_tag == FIDEBOOK_TAG_LAUNCHER && fidebook_liquid_glass_level() > 0;
+   if ((!mblur_on && !taskbar_glass) ||
        waitSemaphoreCount == 0 ||
        !image ||
+       image->fidebook_protected ||
+       (image->vk.create_flags & VK_IMAGE_CREATE_PROTECTED_BIT) ||
        queue->state.qf != RADV_QUEUE_GENERAL ||
        (image->vk.format != VK_FORMAT_R8G8B8A8_UNORM && image->vk.format != VK_FORMAT_B8G8R8A8_UNORM) ||
        image->vk.samples != VK_SAMPLE_COUNT_1_BIT ||
-       image->vk.extent.width < 256 || image->vk.extent.height < 256 ||
+       image->vk.extent.width < 200 || image->vk.extent.height < 36 ||
+       (!taskbar_glass && (image->vk.extent.width < 256 || image->vk.extent.height < 256)) ||
        image->vk.extent.width > 4096 || image->vk.extent.height > 4096) {
       return vk_common_QueueSignalReleaseImageANDROID(_queue, waitSemaphoreCount, pWaitSemaphores, _image, pNativeFenceFd);
    }
@@ -607,6 +615,7 @@ radv_QueueSignalReleaseImageANDROID(VkQueue _queue, uint32_t waitSemaphoreCount,
 
    uint32_t w = image->vk.extent.width;
    uint32_t h = image->vk.extent.height;
+   mblur_on = mblur_on && w >= 256 && h >= 256;
    if (!fidebook_mblur_ensure_ready(device, ctx, queue->vk.queue_family_index, w, h)) {
       simple_mtx_unlock(&ctx->mtx);
       return vk_common_QueueSignalReleaseImageANDROID(_queue, waitSemaphoreCount, pWaitSemaphores, _image, pNativeFenceFd);
@@ -645,7 +654,7 @@ radv_QueueSignalReleaseImageANDROID(VkQueue _queue, uint32_t waitSemaphoreCount,
    }
 
    uint64_t now = fidebook_now_ns();
-   bool active_scroll_window = ctx->hist_valid && (now - ctx->last_ns) <= 95000000ULL;
+   bool active_scroll_window = mblur_on && ctx->hist_valid && (now - ctx->last_ns) <= 95000000ULL;
    ctx->last_ns = now;
    ctx->seq++;
 
@@ -664,7 +673,7 @@ radv_QueueSignalReleaseImageANDROID(VkQueue _queue, uint32_t waitSemaphoreCount,
       .extent = {w, h, 1},
    };
 
-   if (!active_scroll_window) {
+   if (!active_scroll_window && !taskbar_glass) {
       VkImageMemoryBarrier b_pre[2] = {
          {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
           VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
@@ -721,24 +730,28 @@ radv_QueueSignalReleaseImageANDROID(VkQueue _queue, uint32_t waitSemaphoreCount,
       dt->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                              0, 0, NULL, 0, NULL, 2, b2);
 
-      int32_t dims[2] = {(int32_t)w, (int32_t)h};
-      dt->CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx->est_pipe);
-      dt->CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx->est_pl, 0, 1, &ctx->est_ds, 0, NULL);
-      dt->CmdPushConstants(cb, ctx->est_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, dims);
-      dt->CmdDispatch(cb, 1, 1, 1);
+      int32_t pc[4] = {(int32_t)w, (int32_t)h, active_scroll_window,
+                      taskbar_glass ? (h <= 192 ? (int32_t)h : MIN2(148, (int32_t)(h / 5))) : 0};
+      if (active_scroll_window) {
+         dt->CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx->est_pipe);
+         dt->CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx->est_pl, 0, 1, &ctx->est_ds, 0, NULL);
+         dt->CmdPushConstants(cb, ctx->est_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, pc);
+         dt->CmdDispatch(cb, 1, 1, 1);
 
-      VkMemoryBarrier mb_vel = {
-         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-         .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
-         .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
-      };
-      dt->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             0, 1, &mb_vel, 0, NULL, 0, NULL);
+         VkMemoryBarrier mb_vel = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+         };
+         dt->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                0, 1, &mb_vel, 0, NULL, 0, NULL);
+      }
 
       dt->CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx->blur_pipe);
       dt->CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx->blur_pl, 0, 1, &ctx->blur_ds, 0, NULL);
-      dt->CmdPushConstants(cb, ctx->blur_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, dims);
+      dt->CmdPushConstants(cb, ctx->blur_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
       dt->CmdDispatch(cb, (w + 15) / 16, (h + 15) / 16, 1);
+      ctx->hist_valid = true;
 
       VkImageMemoryBarrier b3[2] = {
          {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,

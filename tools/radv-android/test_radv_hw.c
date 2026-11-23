@@ -777,6 +777,83 @@ int main(int argc, char **argv) {
             return 1;
         }
 
+        pfn_vkDestroyImage(device, simg, NULL);
+
+        /* A real taskbar presentation is shorter than the motion-blur
+         * minimum. Read the producer's buffer back before composition. */
+        const uint32_t dock_h = 64;
+        VkDeviceSize previous_size = ireqs.size;
+        m_ici.extent.height = dock_h;
+        VK_CHECK(pfn_vkCreateImage(device, &m_ici, NULL, &simg));
+        pfn_vkGetImageMemoryRequirements(device, simg, &ireqs);
+        if (ireqs.size > previous_size || !(ireqs.memoryTypeBits & (1u << imai.memoryTypeIndex))) {
+            fprintf(stderr, "FAIL: Taskbar fixture needs different image memory\n");
+            return 1;
+        }
+        VK_CHECK(pfn_vkBindImageMemory(device, simg, simg_mem, 0));
+        setenv("FIDEBOOK_FORCE_MBLUR", "launcher", 1);
+        const uint32_t dark = 0xFF271911u, light = 0xFFFFF3EBu;
+        const uint32_t icon = 0xFFF48542u, clear = 0;
+        for (int enabled = 0; enabled < 2; enabled++) {
+            setenv("FIDEBOOK_LIQUID_GLASS", enabled ? "1" : "0", 1);
+            for (uint32_t y = 0; y < dock_h; y++) {
+                for (uint32_t x = 0; x < MW; x++)
+                    px[y * MW + x] = x < 32 ? clear : x < 64 ? icon : x < MW / 2 ? dark : light;
+            }
+            VK_CHECK(pfn_vkResetCommandBuffer(cb0, 0));
+            VK_CHECK(pfn_vkBeginCommandBuffer(cb0, &begin_info));
+            VkImageMemoryBarrier upload = {
+                VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
+                0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, simg, srange,
+            };
+            pfn_vkCmdPipelineBarrier(cb0, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                     0, 0, NULL, 0, NULL, 1, &upload);
+            VkBufferImageCopy region = {
+                .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                .imageExtent = {MW, dock_h, 1},
+            };
+            pfn_vkCmdCopyBufferToImage(cb0, stage_buf, simg, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+            VK_CHECK(pfn_vkEndCommandBuffer(cb0));
+            VkSubmitInfo present = {
+                .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                .commandBufferCount = 1, .pCommandBuffers = &cb0,
+                .signalSemaphoreCount = 1, .pSignalSemaphores = &render_sem,
+            };
+            VK_CHECK(pfn_vkQueueSubmit(q0, 1, &present, VK_NULL_HANDLE));
+            int out_fence_fd = -1;
+            VK_CHECK(pfn_ReleaseImg(q0, 1, &render_sem, simg, &out_fence_fd));
+            if (out_fence_fd >= 0) close(out_fence_fd);
+            VK_CHECK(pfn_vkDeviceWaitIdle(device));
+
+            VK_CHECK(pfn_vkResetCommandBuffer(cb0, 0));
+            VK_CHECK(pfn_vkBeginCommandBuffer(cb0, &begin_info));
+            VkImageMemoryBarrier read_dock = {
+                VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
+                VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                enabled ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_GENERAL,
+                VK_IMAGE_LAYOUT_GENERAL,
+                VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, simg, srange,
+            };
+            pfn_vkCmdPipelineBarrier(cb0, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                     0, 0, NULL, 0, NULL, 1, &read_dock);
+            pfn_vkCmdCopyImageToBuffer(cb0, simg, VK_IMAGE_LAYOUT_GENERAL, stage_buf, 1, &region);
+            VK_CHECK(pfn_vkEndCommandBuffer(cb0));
+            present.signalSemaphoreCount = 0;
+            present.pSignalSemaphores = NULL;
+            VK_CHECK(pfn_vkQueueSubmit(q0, 1, &present, VK_NULL_HANDLE));
+            VK_CHECK(pfn_vkDeviceWaitIdle(device));
+            if (px[8] != clear || px[48] != icon ||
+                px[80] != (enabled ? 0x36080504u : dark) ||
+                px[MW - 8] != (enabled ? 0x36363332u : light)) {
+                fprintf(stderr, "FAIL: taskbar alpha or icon changed incorrectly (glass=%d, dark=%08x, light=%08x)\n",
+                        enabled, px[80], px[MW - 8]);
+                return 1;
+            }
+        }
+        puts("TaskbarAlpha: short dock VK release yields premultiplied alpha 54/255, preserves icons and OFF restores opacity");
+        unsetenv("FIDEBOOK_LIQUID_GLASS");
         pfn_vkDestroySemaphore(device, render_sem, NULL);
         pfn_vkDestroyImage(device, simg, NULL);
         pfn_vkFreeMemory(device, simg_mem, NULL);

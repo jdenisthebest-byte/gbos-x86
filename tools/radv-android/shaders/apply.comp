@@ -1,17 +1,31 @@
 #version 450
-// Nine-tap scroll-motion shutter; the original eight-byte motion-blur PC ABI.
+#extension GL_GOOGLE_include_directive : require
+#include "glass_carrier.glsl"
+// The producer pass can run with or without nine-tap scroll motion blur.
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(set = 0, binding = 0, rgba8) readonly uniform image2D u_cur;
 layout(set = 0, binding = 1, rgba8) writeonly uniform image2D u_hist_out;
 layout(set = 0, binding = 2) readonly buffer VelBuf { ivec4 vel; } b_vel;
 layout(set = 0, binding = 3, rgba8) writeonly uniform image2D u_out;
-layout(push_constant) uniform PC { ivec2 dims; } pc;
+layout(push_constant) uniform PC { ivec2 dims; int motion; int dock_rows; } pc;
 const float W[9] = float[9](0.04, 0.08, 0.12, 0.16, 0.20, 0.16, 0.12, 0.08, 0.04);
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (p.x >= pc.dims.x || p.y >= pc.dims.y) return;
     vec4 center = imageLoad(u_cur, p);
     imageStore(u_hist_out, p, center);
+    if (p.y >= pc.dims.y - pc.dock_rows &&
+        center.a >= 254.0 / 255.0 && matches_taskbar_carrier(center, 1.0 / 255.0)) {
+        // Launcher forces the paint alpha opaque. Write back the overlay's
+        // translucent tint in premultiplied form before client composition.
+        const float opacity = 54.0 / 255.0;
+        imageStore(u_out, p, vec4(center.rgb * opacity, opacity));
+        return;
+    }
+    if (pc.motion == 0) {
+        imageStore(u_out, p, center);
+        return;
+    }
     ivec2 v = b_vel.vel.xy;
     if ((v.x == 0 && v.y == 0) || p.y < 52 || p.y >= pc.dims.y - 72) {
         imageStore(u_out, p, center);

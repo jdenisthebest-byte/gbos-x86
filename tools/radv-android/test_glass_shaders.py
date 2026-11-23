@@ -409,6 +409,28 @@ class Suite:
         print('PASS opaque contract: invalid/unknown=bit-exact pass-through (including forced apply box); explicit known-scene refracted=%d moving=%d swizzle=exact' %
               (changed, moving), flush=True)
 
+    def translucent_taskbar(self):
+        width, height = 321, 241
+        dock = bytearray(width * height * 4)
+        paint(dock, width, height, (40, 192, 280, 236), (4, 5, 8, 54))
+        paint(dock, width, height, (100, 203, 120, 222), (66, 133, 244, 255))
+        empty = bytes(len(dock))
+        layers = (bytes(dock), empty, empty)
+        frames = []
+        for shift in (0, 19):
+            scene = backdrop(width, height, shift)
+            frames.append(Frame(width, height, compose(scene, layers), layers, empty, blur_px=2))
+        outputs, boxes = self.dispatch('translucent-dock', frames)
+        assert all(any(params[2] == 1.0 for _, params in frame_boxes) for frame_boxes in boxes)
+        region = lambda x, y: 40 <= x < 280 and 192 <= y < 236
+        points = [(x, y) for x in range(44, 278, 13) for y in range(195, 235, 4)]
+        for frame, output, frame_boxes in zip(frames, outputs, boxes):
+            assert count_diff(output, frame.comp, 14, region, width) > 1000, 'translucent dock did not refract'
+            check_exact_mask(frame, output, lambda x, y: 100 <= x < 120 and 203 <= y < 222,
+                             'translucent dock foreground')
+            self.oracle(frame, output, frame_boxes, points)
+        print('PASS translucent dock refracts the composition without an independent backdrop', flush=True)
+
     def unavailable_samples(self):
         width, height = 97, 81
         empty = bytes(width * height * 4)
@@ -514,6 +536,7 @@ class Suite:
     def run(self):
         self.moving_scene()
         self.opaque_gating()
+        self.translucent_taskbar()
         self.unavailable_samples()
         self.clipping_coordinates()
         self.dispersion_depth()

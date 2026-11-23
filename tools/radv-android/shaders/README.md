@@ -23,8 +23,13 @@ integration must use **exactly 32 bytes** for both pipeline ranges and uploads:
 | 24 | `int` / `int32_t` | `blur_px` (0 disables blur; clamped to 0–24 pixels) |
 | 28 | `int` / `int32_t` | `reserved` (ignored; initialize to zero) |
 
-The motion-blur estimator/apply modules retain their separate eight-byte
-`ivec2 dims` push constants and original algorithm.
+The motion-blur estimator uses an eight-byte `ivec2 dims` block. The producer
+apply pass adds two 32-bit fields at offsets 8 and 12 for motion blur and the
+taskbar region. In Launcher frames it converts the FideBook taskbar tint to
+premultiplied alpha 54/255 before composition. Short taskbar surfaces use the
+whole buffer. Full-height surfaces use the bottom 20%, capped at 148 pixels.
+The alpha correction is controlled by the live Liquid Glass toggle and runs
+independently of the Motion Blur setting.
 
 Detector bindings: 0–2 = premultiplied RGBA8 overlay storage images; 3 = box SSBO.
 Dispatch exactly one 256-invocation workgroup. Apply bindings: 0 = real pre-glass
