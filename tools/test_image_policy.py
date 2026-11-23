@@ -96,7 +96,7 @@ class ImagePolicy(unittest.TestCase):
         ]
         for rel in required:
             self.put("usb/" + rel, rel + "\n")
-        self.put("usb/fidebook.cfg", "# fixture\nMODE=install\nOOBE_SETUP=1\nAVF_LINUX_PROBE=1\n")
+        self.put("usb/fidebook.cfg", "# fixture\nMODE=install\nOOBE_SETUP=1\n")
         self.put("usb/patched/MANIFEST", "early /new/system/lib64/libz.so " + "0"*64 + " patched/system.libz.so\n")
         self.put("build/super.img", "fixture system image\n")
         self.put("build/super.layout", "fixture layout\n")
@@ -137,7 +137,7 @@ class ImagePolicy(unittest.TestCase):
     def no_work(self):
         self.assertEqual(self.commands(), [])
         self.assertFalse(self.out.exists())
-        self.assertEqual([p for p in self.w.rglob("*.build.*") if p.is_dir()], [])
+        self.assertEqual(list(self.w.rglob("*.build.*")), [])
 
     def test_reject_bad_arguments_before_writes(self):
         cases = [
@@ -251,70 +251,6 @@ class ImagePolicy(unittest.TestCase):
         self.assertIn("MODE=install", (self.repo / "usb/fidebook.cfg").read_text())
         self.assertEqual(list(self.out.parent.glob(".*.build.*")), [])
         self.assertFalse({c["cmd"] for c in self.commands()} & {"sudo", "mount", "losetup"})
-
-    def test_avf_live_guest_requires_matching_artifacts_and_explicit_opt_in(self):
-        script = self.repo / "multikernel/linux/stage_avf.py"
-        script.parent.mkdir(parents=True)
-        shutil.copyfile(ROOT / "multikernel/linux/stage_avf.py", script)
-        self.put("usb/avf-linux-run.sh", "# guest probe\n")
-        guest_build = "build/multikernel/linux/"
-        self.put(guest_build + ".build.lock", "")
-        kernel = self.put(guest_build + "arch/x86/boot/bzImage", "guest kernel\n")
-        initrd = self.put(guest_build + "initramfs.cpio", "guest initramfs\n")
-        sums = f"{hashlib.sha256(kernel.read_bytes()).hexdigest()}  arch/x86/boot/bzImage\n"
-        sums += f"{hashlib.sha256(initrd.read_bytes()).hexdigest()}  initramfs.cpio\n"
-        manifest = self.put(guest_build + "SHA256SUMS", "0" * 64 + sums[64:])
-        self.run_image("--avf-linux-probe", "--check", ok=False)
-        self.no_work()
-        manifest.write_text(sums)
-        self.run_image("--avf-linux-probe", "--type", "looper", "--check", ok=False)
-        self.run_image("--avf-linux-probe")
-        image_manifest = Path(str(self.out) + ".manifest").read_text()
-        for name in ("kernel", "initramfs.cpio", "run.sh", "SHA256SUMS"):
-            self.assertIn(f"  fidebook/fidebook/avf-linux/{name}\n", image_manifest)
-        cfg = "# fixture\nOOBE_SETUP=1\n\nMODE=ask\nAVF_LINUX_PROBE=1\n"
-        self.assertIn(hashlib.sha256(cfg.encode()).hexdigest() +
-                      "  fidebook/fidebook/fidebook.cfg\n", image_manifest)
-
-    def test_avf_runner_requires_guest_evidence(self):
-        guest_root = self.w / "payload"
-        runtime = self.w / "runtime"
-        runtime.mkdir()
-        log = guest_root / "logs/boot-1/avf-linux.txt"
-        log.parent.mkdir(parents=True)
-        assets = guest_root / "avf-linux"
-        assets.mkdir()
-        sums = ""
-        for name in ("kernel", "initramfs.cpio"):
-            (assets / name).write_bytes(name.encode())
-            sums += f"{hashlib.sha256(name.encode()).hexdigest()}  {name}\n"
-        (assets / "SHA256SUMS").write_text(sums)
-        (self.bin / "getprop").write_text("#!/bin/sh\nprintf '1\\n'\n")
-        (self.bin / "getprop").chmod(0o755)
-        meminfo = self.w / "meminfo"
-        meminfo.write_text("MemAvailable: 4096000 kB\n")
-        vm = self.bin / "vm"
-        vm.write_text("""#!/bin/sh
-[ "$1" = run ] && [ "$2" = --console ] && [ -s "$4" ] || exit 1
-printf 'FIDEBOOK_GUEST_READY pid=1 release=6.18.64-fidebook-guest boot_id=12345678-abcd-1234-abcd-123456789012\\n' > "$3"
-if [ "${MOCK_APP_EXIT:-0}" = 1 ]; then printf 'FIDEBOOK_GUEST_EXIT code=42\\n' >> "$3"; fi
-""")
-        vm.chmod(0o755)
-        runner = (ROOT / "usb/avf-linux-run.sh").read_text().replace(
-            "PATH=/system/bin", f"PATH={shlex.quote(str(self.bin))}:/usr/bin:/bin"
-        ).replace("/postinstall/fidebook", str(guest_root)).replace(
-            "/apex/com.android.virt/bin/vm", str(vm)
-        ).replace("/dev/kvm", "/dev/null").replace(
-            "/proc/meminfo", str(meminfo)
-        ).replace("/data/local/tmp", str(runtime))
-        script = self.w / "avf-linux-run.sh"
-        script.write_text(runner)
-        for outcome in (0, 1):
-            result = subprocess.run(["sh", str(script), "1"],
-                                    env=dict(self.env, MOCK_APP_EXIT=str(outcome)), timeout=5)
-            self.assertEqual(result.returncode, 1 - outcome, log.read_text())
-            self.assertEqual("AVF_LINUX_PASS" in log.read_text(), bool(outcome))
-            self.assertFalse(list(runtime.iterdir()))
 
     def test_force_failure_keeps_old_image_and_cleans_workspace(self):
         self.out.parent.mkdir()
@@ -456,8 +392,6 @@ class InstallerSourcePolicy(unittest.TestCase):
             r'^service [^\n]*? /system/bin/sh /postinstall/fidebook/([A-Za-z0-9_./-]+\.sh)',
             hook, re.M))
         self.assertTrue(dependencies)
-        # Verified and copied by the explicit Live USB development build.
-        dependencies.remove("avf-linux/run.sh")
         for path in (IMAGE, HOST_INSTALL, USB_INSTALL):
             shipped = set(shell_var(path.read_text(), "FILES")) | set(shell_var(path.read_text(), "PAYLOAD_FILES"))
             self.assertFalse(dependencies - shipped, f"{path}: missing {dependencies - shipped}")

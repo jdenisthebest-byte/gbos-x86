@@ -18,7 +18,6 @@ OUTPUT_FILE=
 POSITIONAL=
 FORCE=0
 CHECK_ONLY=0
-AVF_LINUX_PROBE=0
 
 say() { printf '== %s\n' "$*"; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
@@ -31,7 +30,6 @@ Usage: sh $0 [options] [OUT_DIR | FILE.img]
   --output FILE.img, -o  Exact output filename (cannot be combined with --name/OUT_DIR)
   --force               Replace existing regular image/checksum/manifest files only
   --check               Check tools, inputs and output policy without building/writing
-  --avf-linux-probe     Include the experimental Linux guest probe for Live USB
   --auto, -a, --host     Opt in to tailoring the copied config to this host
   -h, --help            Show this help
 
@@ -55,7 +53,6 @@ while [ "$#" -gt 0 ]; do
     --output|-o) need_value "$@"; shift; OUTPUT_FILE=$1;;
     --force) FORCE=1;;
     --check) CHECK_ONLY=1;;
-    --avf-linux-probe) AVF_LINUX_PROBE=1;;
     -a|--auto|--host) AUTO_TAILOR=1;;
     -h|--help) usage; exit 0;;
     standard|looper|loopback) BUILD_TYPE=$1;;
@@ -70,7 +67,6 @@ case "$DATA_GB" in ''|*[!0-9]*) die "--data-size must be an integer in GiB (1..1
 DATA_GB=$(printf '%s\n' "$DATA_GB" | sed 's/^0*//')
 [ -n "$DATA_GB" ] && [ "${#DATA_GB}" -le 5 ] && [ "$DATA_GB" -le 16384 ] || die "--data-size must be in 1..16384 GiB"
 [ "$BUILD_TYPE" = looper ] || [ "$DATA_SIZE_SET" = 0 ] || die "--data-size is only valid with --type looper"
-[ "$BUILD_TYPE" = standard ] || [ "$AVF_LINUX_PROBE" = 0 ] || die "the AVF probe requires a standard Live USB image"
 [ -z "$OUTPUT_FILE" ] || { [ -z "$CUSTOM_NAME" ] && [ -z "$POSITIONAL" ]; } || die "--output cannot be combined with --name or an output path"
 if [ -n "$POSITIONAL" ]; then
   case "$POSITIONAL" in *.img) [ -z "$CUSTOM_NAME" ] || die "a filename cannot be combined with --name"; OUTPUT_FILE=$POSITIONAL;; *) OUT=$POSITIONAL;; esac
@@ -95,7 +91,6 @@ else
   fi
   if [ -n "$CUSTOM_NAME" ]; then NAME=$CUSTOM_NAME
   elif [ "$BUILD_TYPE" = looper ]; then NAME=FideBookOS-1.25-looper-$BUILD_DATE
-  elif [ "$AVF_LINUX_PROBE" = 1 ]; then NAME=FideBookOS-AVF-Linux-Probe
   else NAME=FideBookOS-1.25; fi
   OUTPUT_FILE=$OUT/$NAME.img
 fi
@@ -163,10 +158,6 @@ if [ -d "$U/a11y" ]; then
   require_file "$U/a11y/start.sh"; require_file "$U/a11y/stop.sh"; require_file "$U/a11y/bin/espeakup"
 fi
 if [ "$AUTO_TAILOR" = 1 ]; then require_file "$ROOT/tools/detect_hardware.sh"; fi
-stage_avf_guest() {
-  python3 "$ROOT/multikernel/linux/stage_avf.py" "$ROOT/build/multikernel/linux" "$U/avf-linux-run.sh" "$@"
-}
-if [ "$AVF_LINUX_PROBE" = 1 ] && [ "$CHECK_ONLY" = 1 ]; then stage_avf_guest; fi
 SUPER=
 for source in "$ROOT/build" "$ROOT/dist"; do
   if [ -s "$source/super.img" ] && [ -s "$source/super.layout" ]; then SUPER=$source; break; fi
@@ -209,12 +200,10 @@ if [ -f "$U/Add-FideBookOS-to-Windows-BootMenu.bat" ]; then
 fi
 cp "$ROOT/kernel/out/busybox" "$STAGE/fidebook/busybox"
 cp "$U/installer/bin/fidebook-gui" "$STAGE/fidebook/fidebook-gui"
-if [ "$AVF_LINUX_PROBE" = 1 ]; then stage_avf_guest "$G/avf-linux"; fi
 # Standard images always ask; never accidentally distribute a source config set to install.
 MODE=ask; [ "$BUILD_TYPE" != looper ] || MODE=boot
-sed '/^MODE=/d; /^AVF_LINUX_PROBE=/d' "$G/fidebook.cfg" > "$WORK/config"
+sed '/^MODE=/d' "$G/fidebook.cfg" > "$WORK/config"
 printf '\nMODE=%s\n' "$MODE" >> "$WORK/config"
-if [ "$AVF_LINUX_PROBE" = 1 ]; then printf 'AVF_LINUX_PROBE=1\n' >> "$WORK/config"; fi
 mv "$WORK/config" "$G/fidebook.cfg"
 if [ "$AUTO_TAILOR" = 1 ]; then
   . "$ROOT/tools/detect_hardware.sh"

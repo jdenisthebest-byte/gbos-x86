@@ -81,7 +81,3 @@ __pycache__/
 /fidebookos-pre-rebrand-backup/
 /magicos10-s23fe/
 /tools/fidebook-setup/out/
-
-# Independently pinned source checkouts for the 2.0 development prototype
-/third_party/linux-stable/
-/third_party/libernt/
