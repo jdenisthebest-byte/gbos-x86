@@ -1128,6 +1128,39 @@ else
     && log "hook: Trusty Gatekeeper hidden, no soft_gk"
 fi
 
+# --- Wi-Fi Direct feature (tested by tools/test_wifi_direct.sh) ---
+# Google's vendor declares android.hardware.wifi.direct for its Intel laptop. Wi-Fi
+# Direct beside the station needs firmware channel management (MT792x CNM:
+# remain-on-channel + a P2P-device interface combination). MediaTek MT7902 firmware
+# has none (same WIFI_RAM_CODE_MT7902_1.bin on Fedora: no remain_on_channel, no P2P
+# combination), so Nearby / Quick Share / phone link chose Wi-Fi Direct and stalled
+# instead of using Bluetooth, the shared Wi-Fi network or the phone's hotspot.
+# WIFI_DIRECT=auto (default) hides it on such adapters; 1 keeps it, 0 always hides it.
+fidebook_wifi_no_p2p_adapter() {
+  for _wd in ${SYSFS:-/sys}/bus/pci/devices/*; do
+    [ -f "$_wd/vendor" ] || continue
+    case "$(cat "$_wd/vendor" 2>/dev/null):$(cat "$_wd/device" 2>/dev/null)" in
+      0x14c3:0x7902) echo "MediaTek MT7902"; return 0 ;;
+    esac
+  done
+  return 1
+}
+fidebook_wifi_direct() {
+  _wd_xml=${NEWROOT:-/new}/vendor/etc/permissions/android.hardware.wifi.direct.xml
+  [ -f "$_wd_xml" ] || return 0
+  case "${WIFI_DIRECT:-auto}" in
+    1) log "hook: Wi-Fi Direct kept (WIFI_DIRECT=1)"; return 0 ;;
+    0) _wd_why="WIFI_DIRECT=0" ;;
+    *) _wd_why=$(fidebook_wifi_no_p2p_adapter) || return 0
+       _wd_why="$_wd_why has no Wi-Fi Direct concurrency" ;;
+  esac
+  printf '<?xml version="1.0" encoding="utf-8"?>\n<permissions/>\n' > "${FIDEBOOK_TMP:-/tmp}/no_wifi_direct.xml" \
+    && mount --bind "${FIDEBOOK_TMP:-/tmp}/no_wifi_direct.xml" "$_wd_xml" \
+    && log "hook: android.hardware.wifi.direct hidden ($_wd_why): Nearby/Quick Share/phone link use BT, LAN or hotspot"
+}
+# --- end Wi-Fi Direct feature ---
+fidebook_wifi_direct || log "hook: Wi-Fi Direct feature override FAILED (feature left as shipped)"
+
 # Keep vold off USB disks so stage0's mount is never corrupted by fsck_msdos
 F=/new/vendor/etc/fstab.android-desktop
 grep -v 'voldmanaged=usb' $F > /tmp/fstab.android-desktop \
