@@ -409,44 +409,21 @@ fidebook_glass_note_image_locked(struct radv_device *device, struct fidebook_gla
    }
 }
 
-void
-fidebook_glass_note_sampled_image(struct radv_device *device, struct radv_image *image)
+/* Resolve IDs only for command buffers submitted to this client target, under
+ * the same lock that removes destroyed imported buffers from the registry. */
+static void
+fidebook_glass_resolve_samples(struct radv_device *device, struct fidebook_glass_ctx *ctx,
+                              const struct radv_cmd_buffer *cmd_buf)
 {
-   if (!device || !image)
-      return;
-   if (fidebook_get_proc_info(NULL) != 2)
-      return;
-   if (fidebook_liquid_glass_level() <= 0)
-      return;
-   struct fidebook_glass_ctx *ctx = fidebook_glass_get_ctx(device);
-   if (!ctx)
-      return;
-   simple_mtx_lock(&ctx->mtx);
-   fidebook_glass_note_image_locked(device, ctx, image);
-   simple_mtx_unlock(&ctx->mtx);
-}
-
-void
-fidebook_glass_note_sampled_id(struct radv_device *device, uint64_t img_id)
-{
-   if (!device || !img_id || !device->fidebook_glass)
-      return;
-   if (fidebook_get_proc_info(NULL) != 2)
-      return;
-   if (fidebook_liquid_glass_level() <= 0)
-      return;
-   struct fidebook_glass_ctx *ctx = (struct fidebook_glass_ctx *)device->fidebook_glass;
-   simple_mtx_lock(&ctx->mtx);
-   struct radv_image *found = NULL;
-   for (uint32_t i = 0; i < FIDEBOOK_GLASS_MAX_LIVE; i++) {
-      if (ctx->live_ids[i] == img_id && ctx->live_imgs[i] != NULL) {
-         found = ctx->live_imgs[i];
-         break;
+   for (uint32_t sample = 0; sample < cmd_buf->fidebook_sampled_count; sample++) {
+      uint64_t id = cmd_buf->fidebook_sampled_ids[sample];
+      for (uint32_t i = 0; i < FIDEBOOK_GLASS_MAX_LIVE; i++) {
+         if (ctx->live_ids[i] == id && ctx->live_imgs[i]) {
+            fidebook_glass_note_image_locked(device, ctx, ctx->live_imgs[i]);
+            break;
+         }
       }
    }
-   if (found)
-      fidebook_glass_note_image_locked(device, ctx, found);
-   simple_mtx_unlock(&ctx->mtx);
 }
 
 static bool
@@ -1010,14 +987,7 @@ radv_QueueSubmit2(VkQueue _queue, uint32_t submitCount, const VkSubmitInfo2 *pSu
    const struct vk_device_dispatch_table *dt = &device->vk.dispatch_table;
 
    simple_mtx_lock(&ctx->mtx);
-   if (ctx->in_submit || level <= 0 || ctx->pending_count == 0) {
-      if (level <= 0)
-         ctx->pending_count = 0;
-      /* RenderEngine records and submits one composition at a time, so what
-       * was noted before this submit belongs to it; never let a backdrop
-       * outlive the composition that sampled it. */
-      if (!ctx->in_submit && ctx->pending_count == 0)
-         ctx->pending_bg = NULL;
+   if (ctx->in_submit || level <= 0) {
       simple_mtx_unlock(&ctx->mtx);
       return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);
    }
@@ -1042,6 +1012,19 @@ radv_QueueSubmit2(VkQueue _queue, uint32_t submitCount, const VkSubmitInfo2 *pSu
    }
 
    if (match_s < 0 || !target_img) {
+      simple_mtx_unlock(&ctx->mtx);
+      return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);
+   }
+   for (int s = 0; s <= match_s; s++) {
+      for (uint32_t c = 0; c < pSubmits[s].commandBufferInfoCount; c++) {
+         VK_FROM_HANDLE(radv_cmd_buffer, cmd_buf, pSubmits[s].pCommandBufferInfos[c].commandBuffer);
+         if (cmd_buf && cmd_buf->fidebook_client_target == target_img)
+            fidebook_glass_resolve_samples(device, ctx, cmd_buf);
+      }
+   }
+
+   if (ctx->pending_count == 0) {
+      ctx->pending_bg = NULL;
       simple_mtx_unlock(&ctx->mtx);
       return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);
    }

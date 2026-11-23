@@ -45,11 +45,12 @@ space and channel order; these shaders do not discover Android layer transforms.
   SRC_OVER: `(u_comp.rgb - overlay_stack.rgb) / (1 - overlay_stack.a)`.
   All supplied overlays must actually match the real `u_comp` composition.
   Transmission below 0.42 is conservatively treated as non-invertible.
-- **Current Android integration must set `bg_valid = 0`.** A raw app AHB or
-  producer tag is not a validated, unoccluded, fully composed scene. Binding 6
-  may hold a safe dummy, but must not be read on this path.
-- Only a caller-proven, pixel-aligned scene may enable `bg_valid = 1`, and only
-  recognized opaque taskbar carriers may use it. Unknown opaque pixels and
+- With `bg_valid = 0`, binding 6 can hold a safe dummy and the shader ignores it.
+- `bg_valid = 1` lets recognized opaque taskbar carriers sample binding 6.
+  The Android driver considers only eligible, near-panel-sized images bound
+  by command buffers submitted for the current client target. This assumes
+  the selected backdrop fills the panel; window transforms are unavailable
+  at this driver hook. Unknown opaque pixels and
   foreground icons always pass through. An unavailable optical/blur texel
   invalidates the pixel's effect; there are no neighbour searches, guessed
   opaque-neighbour backdrops, fallback samples of the glass output, or history.

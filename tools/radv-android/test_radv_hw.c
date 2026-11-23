@@ -961,6 +961,14 @@ int main(int argc, char **argv) {
             pfn_vkCmdPipelineBarrier(cb0, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                                      0, 0, NULL, 0, NULL, 1, &ib);
             pfn_vkCmdCopyBufferToImage(cb0, gstage, g_imgs[i], VK_IMAGE_LAYOUT_GENERAL, 1, &gbic);
+            if (i != 0) {
+                ib.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                ib.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                ib.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+                ib.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                pfn_vkCmdPipelineBarrier(cb0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                         0, 0, NULL, 0, NULL, 1, &ib);
+            }
             VK_CHECK(pfn_vkEndCommandBuffer(cb0));
             VK_CHECK(pfn_vkResetFences(device, 1, &fence));
             VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb0};
@@ -1041,8 +1049,36 @@ int main(int argc, char **argv) {
         };
         VkSubmitInfo g_sub = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb0};
 
-        /* Run Frame 1 AND Frame 2 (Frame 2 calls ZERO vkUpdateDescriptorSets — only vkCmdBindDescriptorSets!) */
-        for (int frame = 0; frame < 2; frame++) {
+        /* Frame 0 omits the backdrop despite having an updated descriptor.
+         * Frames 1 and 2 bind the same cached descriptor with different pixels. */
+        uint32_t shifted_dock[16];
+        for (int frame = 0; frame < 3; frame++) {
+            if (frame != 0) {
+                for (uint32_t y = 0; y < GH; y++)
+                    for (uint32_t x = 0; x < GW; x++)
+                        gpx[y * GW + x] = raw_bg[y * GW + (x + (frame == 1 ? 48 : 0)) % GW];
+                VK_CHECK(pfn_vkResetCommandBuffer(cb0, 0));
+                VK_CHECK(pfn_vkBeginCommandBuffer(cb0, &begin_info));
+                VkImageMemoryBarrier update_backdrop = {
+                    VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
+                    VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                    VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, g_imgs[3], grange,
+                };
+                pfn_vkCmdPipelineBarrier(cb0, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                         0, 0, NULL, 0, NULL, 1, &update_backdrop);
+                pfn_vkCmdCopyBufferToImage(cb0, gstage, g_imgs[3], VK_IMAGE_LAYOUT_GENERAL, 1, &gbic);
+                update_backdrop.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                update_backdrop.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                update_backdrop.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+                update_backdrop.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                pfn_vkCmdPipelineBarrier(cb0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                         0, 0, NULL, 0, NULL, 1, &update_backdrop);
+                VK_CHECK(pfn_vkEndCommandBuffer(cb0));
+                VK_CHECK(pfn_vkResetFences(device, 1, &fence));
+                VK_CHECK(pfn_vkQueueSubmit(q0, 1, &g_sub, fence));
+                VK_CHECK(pfn_vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ULL));
+            }
             memcpy(gpx, base_comp, gbytes);
             VK_CHECK(pfn_vkResetCommandBuffer(cb0, 0));
             VK_CHECK(pfn_vkBeginCommandBuffer(cb0, &begin_info));
@@ -1056,7 +1092,7 @@ int main(int argc, char **argv) {
             pfn_vkCmdPipelineBarrier(cb0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                                      0, 0, NULL, 0, NULL, 1, &f_upb);
             pfn_vkCmdBeginRendering(cb0, &ri);
-            for (int li = 0; li < 3; li++)
+            for (int li = frame == 0 ? 1 : 0; li < 3; li++)
                 pfn_vkCmdBindDescriptorSets(cb0, VK_PIPELINE_BIND_POINT_GRAPHICS, spl, 0, 1, &sds[li], 0, NULL);
             pfn_vkCmdEndRendering(cb0);
             VK_CHECK(pfn_vkEndCommandBuffer(cb0));
@@ -1064,6 +1100,39 @@ int main(int argc, char **argv) {
             VK_CHECK(pfn_vkResetFences(device, 1, &fence));
             VK_CHECK(pfn_vkQueueSubmit(q0, 1, &g_sub, fence));
             VK_CHECK(pfn_vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ULL));
+
+            if (frame < 2) {
+                VK_CHECK(pfn_vkResetCommandBuffer(cb0, 0));
+                VK_CHECK(pfn_vkBeginCommandBuffer(cb0, &begin_info));
+                VkImageMemoryBarrier read_client = {
+                    VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
+                    VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                    VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, g_imgs[0], grange,
+                };
+                pfn_vkCmdPipelineBarrier(cb0, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                         0, 0, NULL, 0, NULL, 1, &read_client);
+                pfn_vkCmdCopyImageToBuffer(cb0, g_imgs[0], VK_IMAGE_LAYOUT_GENERAL, gstage, 1, &gbic);
+                VK_CHECK(pfn_vkEndCommandBuffer(cb0));
+                VK_CHECK(pfn_vkResetFences(device, 1, &fence));
+                VK_CHECK(pfn_vkQueueSubmit(q0, 1, &g_sub, fence));
+                VK_CHECK(pfn_vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ULL));
+            }
+
+            if (frame == 0) {
+                for (uint32_t y = 420; y < 460; y++) {
+                    for (uint32_t x = 96; x < 544; x++) {
+                        if (gpx[y * GW + x] != base_comp[y * GW + x]) {
+                            fprintf(stderr, "FAIL: Liquid Glass used an unbound backdrop\n");
+                            return 1;
+                        }
+                    }
+                }
+                puts("LiquidGlassLive: unbound backdrop left opaque dock unchanged");
+            } else if (frame == 1) {
+                for (uint32_t i = 0; i < 16; i++)
+                    shifted_dock[i] = gpx[440 * GW + 176 + 20 * i];
+            }
         }
 
         /* Read back refracted client_target from Frame 2 (cached descriptor sets!) */
@@ -1082,6 +1151,15 @@ int main(int argc, char **argv) {
         VK_CHECK(pfn_vkResetFences(device, 1, &fence));
         VK_CHECK(pfn_vkQueueSubmit(q0, 1, &g_sub, fence));
         VK_CHECK(pfn_vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ULL));
+
+        unsigned moved = 0;
+        for (uint32_t i = 0; i < 16; i++)
+            moved += shifted_dock[i] != gpx[440 * GW + 176 + 20 * i];
+        if (moved < 8) {
+            fprintf(stderr, "FAIL: Liquid Glass dock did not track current backdrop pixels\n");
+            return 1;
+        }
+        printf("LiquidGlassLive: dock followed changed pixels at %u/16 samples with a cached descriptor\n", moved);
 
         int refr_taskbar = 0, refr_appmenu = 0, refr_cc = 0, refr_cc_inner = 0, fg_err = 0, outside_err = 0;
         for (uint32_t y = 0; y < GH; y++) {

@@ -37,8 +37,6 @@ void fidebook_mblur_device_finish(struct radv_device *device);
 void fidebook_glass_device_finish(struct radv_device *device);
 void fidebook_glass_register_image(struct radv_device *device, struct radv_image *image);
 void fidebook_glass_on_image_destroy(struct radv_device *device, struct radv_image *image);
-void fidebook_glass_note_sampled_image(struct radv_device *device, struct radv_image *image);
-void fidebook_glass_note_sampled_id(struct radv_device *device, uint64_t img_id);
 bool fidebook_is_compositor_proc(void);
 
 struct fidebook_mblur_ctx {
