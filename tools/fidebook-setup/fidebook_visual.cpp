@@ -378,7 +378,7 @@ public:
         jobject content = makeLinear(env, true);
         setPadding(env, content, dp(24), dp(20), dp(24), dp(24));
 
-        // Top Bar: Back pill + "F" Logo + Title + FideBookOS 1.25 badge
+        // Top Bar: Back pill + Fident window mark + Title + FideBookOS 1.25 badge
         jobject topRow = makeLinear(env, false);
         env->CallVoidMethod(topRow, setGrav, 16 /* CENTER_VERTICAL */);
 

@@ -2,7 +2,7 @@
 """Generate FideBookOS 1.25 visual branding assets, 60 FPS motion-blur bootanimation.zip,
 embedded C RGBA logo header for the graphical installer, and signed Android RRO overlay APKs:
   1. Static branding RROs (isStatic=true, priority=9999):
-       - FideBookLauncherOverlay.apk (replaces Dock Google "G" with 4-color Google-gradient "F")
+       - FideBookLauncherOverlay.apk (replaces Dock Google "G" with Fident window mark)
        - FideBookSettingsOverlay.apk (replaces Settings About/Google emblems across all DPIs & sw600dp)
   2. Live-toggleable Liquid Glass RROs (mutable isStatic=false, priority=9999):
        - FideBookGlassFrameworkOverlay.apk (Control Center & Shade glass panel carrier + GPU blur unlock)
@@ -12,6 +12,7 @@ embedded C RGBA logo header for the graphical installer, and signed Android RRO 
 Note: Uses a transient ephemeral signing key in /tmp during APK packaging so no private keys
 are ever stored in the repository.
 """
+import argparse
 import base64
 import hashlib
 import io
@@ -19,99 +20,32 @@ import math
 import os
 import struct
 import subprocess
-import sys
 import tempfile
 import zipfile
 from pathlib import Path
+from xml.etree import ElementTree
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 REPO = Path(__file__).resolve().parent.parent
 OUT_DIR = REPO / "usb" / "branding"
 OVERLAY_DIR = OUT_DIR / "overlays"
 
-SRC_LOGO_CANDIDATES = [
-    Path("/home/jaydenokougha/.gemini/antigravity/brain/755bd9e2-d5fe-48cb-85f7-c04888a1bf1b/fidebookos_google_f_logo_1794969857724.jpg"),
-    OUT_DIR / "fidebookos-logo-source.png",
-]
+LOGO_SOURCE = OUT_DIR / "fidebookos-logo-source.png"
+LOGO_VECTOR = OUT_DIR / "fident-logo.svg"
 SRC_WALL_CANDIDATES = [
     Path("/home/jaydenokougha/.gemini/antigravity/brain/755bd9e2-d5fe-48cb-85f7-c04888a1bf1b/fidebookos_google_wallpaper_1794969866037.jpg"),
     OUT_DIR / "wallpaper.jpg",
 ]
 
 
-def load_or_draw_google_f(size=512):
-    """Extract clean transparent RGBA Google-gradient 'F' icon from generated artwork
-    (or render high-precision vector fallback if building on another machine)."""
-    src_img = None
-    chosen_p = None
-    for p in SRC_LOGO_CANDIDATES:
-        if p.exists():
-            src_img = Image.open(p).convert("RGB")
-            chosen_p = p
-            break
-
-    if src_img is not None:
-        OUT_DIR.mkdir(parents=True, exist_ok=True)
-        if chosen_p != OUT_DIR / "fidebookos-logo-source.png":
-            src_img.resize((512, 512), Image.Resampling.LANCZOS).save(OUT_DIR / "fidebookos-logo-source.png")
-        im = src_img.resize((size * 2, size * 2), Image.Resampling.LANCZOS)
-        px = im.load()
-        w, h = im.size
-        bg_r, bg_g, bg_b = px[8, 8]
-        alpha = Image.new("L", (w, h), 0)
-        apx = alpha.load()
-        rgb_out = Image.new("RGB", (w, h), (0, 0, 0))
-        opx = rgb_out.load()
-        for y in range(h):
-            for x in range(w):
-                r, g, b = px[x, y]
-                dist = max(abs(r - bg_r), abs(g - bg_g), abs(b - bg_b))
-                if dist <= 18:
-                    a = 0
-                elif dist >= 46:
-                    a = 255
-                else:
-                    a = int((dist - 18) * 255 / 28)
-                apx[x, y] = a
-                if a > 0:
-                    scale = 255.0 / max(a, 64)
-                    nr = min(255, max(0, int((r - bg_r * (1.0 - a / 255.0)) * min(scale, 1.35))))
-                    ng = min(255, max(0, int((g - bg_g * (1.0 - a / 255.0)) * min(scale, 1.35))))
-                    nb = min(255, max(0, int((b - bg_b * (1.0 - a / 255.0)) * min(scale, 1.35))))
-                    opx[x, y] = (nr, ng, nb)
-        alpha = alpha.filter(ImageFilter.GaussianBlur(radius=1.0))
-        rgba = Image.merge("RGBA", (*rgb_out.split(), alpha))
-        bbox = rgba.getbbox()
-        if bbox:
-            cropped = rgba.crop(bbox)
-            cw, ch = cropped.size
-            target_h = int(size * 0.82)
-            target_w = max(1, int(cw * (target_h / ch)))
-            cropped = cropped.resize((target_w, target_h), Image.Resampling.LANCZOS)
-            canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-            canvas.paste(cropped, ((size - target_w) // 2, (size - target_h) // 2), cropped)
-            return canvas
-
-    ss = size * 4
-    mask = Image.new("L", (ss, ss), 0)
-    md = ImageDraw.Draw(mask)
-    rx0, ry0 = int(ss * 0.25), int(ss * 0.14)
-    stem_w = int(ss * 0.17)
-    bar_h = int(ss * 0.16)
-    rad = int(ss * 0.06)
-    md.rounded_rectangle([rx0, ry0, rx0 + stem_w, int(ss * 0.86)], radius=rad, fill=255)
-    md.rounded_rectangle([rx0, ry0, int(ss * 0.77), ry0 + bar_h], radius=rad, fill=255)
-    mid_y = int(ss * 0.45)
-    md.rounded_rectangle([rx0, mid_y, int(ss * 0.68), mid_y + bar_h], radius=rad, fill=255)
-    grad = Image.new("RGB", (ss, ss))
-    gd = ImageDraw.Draw(grad)
-    gd.rectangle([0, 0, ss // 2, ss // 2], fill=(66, 133, 244))
-    gd.rectangle([ss // 2, 0, ss, ss // 2], fill=(234, 67, 53))
-    gd.rectangle([ss // 2, ss // 2, ss, ss], fill=(251, 188, 5))
-    gd.rectangle([0, ss // 2, ss // 2, ss], fill=(52, 168, 83))
-    grad = grad.filter(ImageFilter.GaussianBlur(radius=ss * 0.18))
-    out = Image.merge("RGBA", (*grad.split(), mask))
-    return out.resize((size, size), Image.Resampling.LANCZOS)
+def load_fident_logo(size=512):
+    """Center the supplied transparent mark without changing its aspect ratio."""
+    with Image.open(LOGO_SOURCE) as source:
+        mark = source.convert("RGBA")
+    mark.thumbnail((int(size * 0.82), int(size * 0.82)), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGBA", (size, size))
+    canvas.paste(mark, ((size - mark.width) // 2, (size - mark.height) // 2))
+    return canvas
 
 
 def pick_font(size, bold=False):
@@ -273,7 +207,7 @@ def build_bootanimation(logo_rgba, out_zip):
         pd = ImageDraw.Draw(pill)
         pd.rounded_rectangle([40, 14, 40 + bar_w, 14 + bar_h], radius=2, fill=(38, 46, 68, 220))
         comet_x = 40 + int((bar_w - 48) * (0.5 + 0.5 * math.sin(phase)))
-        cols = [(66, 133, 244), (234, 67, 53), (251, 188, 5), (52, 168, 83)]
+        cols = [(44, 107, 255), (64, 152, 255), (79, 200, 255), (155, 238, 255)]
         cidx = (i * 4 // N1) % 4
         ncidx = (cidx + 1) % 4
         frac = ((i * 4) % N1) / N1
@@ -303,7 +237,7 @@ def write_c_logo_header(logo_rgba, out_h):
     im = logo_rgba.resize((72, 72), Image.Resampling.LANCZOS)
     raw = im.tobytes()
     lines = [
-        "/* Auto-generated by tools/build_fidebook_branding.py: 72x72 RGBA Google-gradient 'F' emblem */",
+        "/* Auto-generated by tools/build_fidebook_branding.py: 72x72 RGBA Fident window mark */",
         "#ifndef FIDEBOOK_LOGO_RGBA_H",
         "#define FIDEBOOK_LOGO_RGBA_H",
         "#include <stdint.h>",
@@ -726,25 +660,20 @@ def png_bytes_of(im):
     return b.getvalue()
 
 
-def make_scaled_f_png(logo_rgba, dp_box, dp_glyph, scale):
-    """Render crisp Google-gradient 'F' PNG at exact pixel dimensions for an explicit numeric DPI scale."""
+def make_scaled_logo_png(logo_rgba, dp_box, dp_glyph, scale):
+    """Render the mark at an explicit numeric density."""
     box_px = max(16, int(round(dp_box * scale)))
     glyph_px = max(12, int(round(dp_glyph * scale)))
     g = logo_rgba.resize((glyph_px, glyph_px), Image.Resampling.LANCZOS)
     if box_px == glyph_px:
         return png_bytes_of(g)
     canvas = Image.new("RGBA", (box_px, box_px), (0, 0, 0, 0))
-    canvas.paste(g, ((box_px - glyph_px) // 2, (box_px - glyph_px) // 2), g)
+    canvas.paste(g, ((box_px - glyph_px) // 2, (box_px - glyph_px) // 2))
     return png_bytes_of(canvas)
 
 
-def build_google_f_vector_axml(dp_box=24, dp_glyph=24):
-    """Build binary Android VectorDrawable XML (<vector>) for our 4-color Google-gradient 'F' emblem.
-    - Uses infinite-resolution <path> arcs in Google Red (#EA4335), Yellow (#FBBC05), Green (#34A853),
-      and Blue (#4285F4), centered in dp_box x dp_box.
-    - Sets android:tintMode='multiply' (14) so IconButtonView's white foreground tint (#FFFFFFFF)
-      multiplies by 1.0 and preserves all 4 Google colors cleanly, and NEVER triggers BitmapFactory's
-      density=0xFFFE 1x1-pixel scaling bug."""
+def build_fident_vector_axml(dp_box=24, dp_glyph=24):
+    """Use the SVG panel geometry and a solid brand blue for Android VectorDrawable."""
     ANDROID_NS = "http://schemas.android.com/apk/res/android"
     # Attribute resource IDs MUST be sorted in ascending order inside AXML elements!
     attr_defs = [
@@ -757,45 +686,27 @@ def build_google_f_vector_axml(dp_box=24, dp_glyph=24):
         ("pathData", 0x01010405),
     ]
 
-    sc = dp_glyph / 24.0
-    ox = (dp_box - dp_glyph) / 2.0
-    oy = (dp_box - dp_glyph) / 2.0
+    svg = ElementTree.parse(LOGO_VECTOR).getroot()
+    _, _, width, height = map(float, svg.attrib["viewBox"].split())
+    scale = dp_glyph * 0.82 / max(width, height)
+    ox = (dp_box - width * scale) / 2
+    oy = (dp_box - height * scale) / 2
 
-    def tx(x):
-        return f"{ox + x * sc:.2f}".rstrip("0").rstrip(".")
-
-    def ty(y):
-        return f"{oy + y * sc:.2f}".rstrip("0").rstrip(".")
-
-    def tr(r):
-        return f"{r * sc:.2f}".rstrip("0").rstrip(".")
-
-    # 4 seamless overlapping rounded Google-Sans 'F' segments in 24x24 design space:
-    #   1. Lower vertical stem  (Google Green  #34A853)
-    #   2. Upper-mid stem       (Google Yellow #FBBC05)
-    #   3. Middle crossbar      (Google Blue   #4285F4)
-    #   4. Top bar & corner     (Google Red    #EA4335)
-    p_green = (
-        f"M{tx(5.6)},{ty(12.2)} H{tx(9.6)} V{ty(19.0)} "
-        f"A{tr(2.0)},{tr(2.0)} 0 0 1 {tx(5.6)},{ty(19.0)} Z"
-    )
-    p_yellow = f"M{tx(5.6)},{ty(6.2)} H{tx(9.6)} V{ty(12.7)} H{tx(5.6)} Z"
-    p_blue = (
-        f"M{tx(9.2)},{ty(10.2)} H{tx(14.7)} "
-        f"A{tr(1.9)},{tr(1.9)} 0 0 1 {tx(14.7)},{ty(14.0)} H{tx(9.2)} Z"
-    )
-    p_red = (
-        f"M{tx(5.6)},{ty(6.9)} V{ty(5.2)} "
-        f"A{tr(2.2)},{tr(2.2)} 0 0 1 {tx(7.8)},{ty(3.0)} H{tx(16.65)} "
-        f"A{tr(1.95)},{tr(1.95)} 0 0 1 {tx(16.65)},{ty(6.9)} Z"
-    )
-
-    segments = [
-        (0xFF34A853, p_green),
-        (0xFFFBBC05, p_yellow),
-        (0xFF4285F4, p_blue),
-        (0xFFEA4335, p_red),
-    ]
+    segments = []
+    for rect in svg.findall("{http://www.w3.org/2000/svg}rect"):
+        x, y, w, h, rx = (float(rect.attrib[key]) for key in ("x", "y", "width", "height", "rx"))
+        left, top = ox + x * scale, oy + y * scale
+        right, bottom = left + w * scale, top + h * scale
+        radius = rx * scale
+        arc = f"A{radius:.3f},{radius:.3f} 0 0 1"
+        path = (
+            f"M{left + radius:.3f},{top:.3f} H{right - radius:.3f} "
+            f"{arc} {right:.3f},{top + radius:.3f} V{bottom - radius:.3f} "
+            f"{arc} {right - radius:.3f},{bottom:.3f} H{left + radius:.3f} "
+            f"{arc} {left:.3f},{bottom - radius:.3f} V{top + radius:.3f} "
+            f"{arc} {left + radius:.3f},{top:.3f} Z"
+        )
+        segments.append((0xFF2C6BFF, path))
 
     strings = [name for name, _ in attr_defs] + [
         ANDROID_NS,
@@ -898,7 +809,7 @@ def build_multi_dpi_icon_rro(out_apk, pkg_name, target_pkg, label, icon_dp_specs
             if kind == "xml":
                 vk = (dp_box, dp_glyph)
                 if vk not in vec_cache:
-                    vec_cache[vk] = build_google_f_vector_axml(dp_box, dp_glyph)
+                    vec_cache[vk] = build_fident_vector_axml(dp_box, dp_glyph)
                 rel = f"res/{dir_tag}/{name}.xml"
                 kv[name] = val_file(rel)
                 if rel not in seen_paths:
@@ -907,7 +818,7 @@ def build_multi_dpi_icon_rro(out_apk, pkg_name, target_pkg, label, icon_dp_specs
             else:
                 ck = (dp_box, dp_glyph, kind)
                 if ck not in png_cache:
-                    png_cache[ck] = make_scaled_f_png(logo_rgba, dp_box, dp_glyph, kind)
+                    png_cache[ck] = make_scaled_logo_png(logo_rgba, dp_box, dp_glyph, kind)
                 rel = f"res/{dir_tag}/{name}.png"
                 kv[name] = val_file(rel)
                 if rel not in seen_paths:
@@ -938,11 +849,15 @@ def build_value_rro(out_apk, pkg_name, target_pkg, label, type_defs, is_static,
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--force", action="store_true", help="rerender the boot animation")
+    parser.add_argument("--logo-only", action="store_true", help="refresh logo assets without rebuilding the wallpaper or glass overlays")
+    args = parser.parse_args()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     OVERLAY_DIR.mkdir(parents=True, exist_ok=True)
 
-    print("1. Extracting crisp anti-aliased Google-gradient 'F' emblem...")
-    logo_rgba = load_or_draw_google_f(512)
+    print("1. Preparing the Fident window mark...")
+    logo_rgba = load_fident_logo()
     logo_rgba.save(OUT_DIR / "fidebookos-logo-alpha.png")
     dark_logo = Image.new("RGB", (512, 512), (7, 9, 15))
     dark_logo.paste(logo_rgba, (0, 0), logo_rgba)
@@ -951,25 +866,26 @@ def main():
     print("2. Exporting 72x72 C RGBA header for fidebook-gui graphical installer...")
     write_c_logo_header(logo_rgba, REPO / "tools" / "fidebook_logo_rgba.h")
 
-    print("3. Preparing 1920x1080 FideBookOS Google-gradient silk wallpaper...")
-    wall_src = None
-    for wp in SRC_WALL_CANDIDATES:
-        if wp.exists():
-            wall_src = Image.open(wp).convert("RGB")
-            break
-    if wall_src is None:
-        wall_src = Image.new("RGB", (1920, 1080), (7, 9, 15))
-    wall_1080 = wall_src.resize((1920, 1080), Image.Resampling.LANCZOS)
-    wall_1080.save(OUT_DIR / "wallpaper.jpg", format="JPEG", quality=94, subsampling=0)
+    if not args.logo_only:
+        print("3. Preparing 1920x1080 FideBookOS Google-gradient silk wallpaper...")
+        wall_src = None
+        for wp in SRC_WALL_CANDIDATES:
+            if wp.exists():
+                wall_src = Image.open(wp).convert("RGB")
+                break
+        if wall_src is None:
+            wall_src = Image.new("RGB", (1920, 1080), (7, 9, 15))
+        wall_1080 = wall_src.resize((1920, 1080), Image.Resampling.LANCZOS)
+        wall_1080.save(OUT_DIR / "wallpaper.jpg", format="JPEG", quality=94, subsampling=0)
 
     boot_zip = OUT_DIR / "bootanimation.zip"
-    if "--force" in sys.argv or not boot_zip.exists() or boot_zip.stat().st_size < 100000:
+    if args.force or args.logo_only or not boot_zip.exists() or boot_zip.stat().st_size < 100000:
         print("4. Rendering 60 FPS motion-blur bootanimation.zip (1920x1080)...")
         build_bootanimation(logo_rgba, boot_zip)
     else:
         print("4. Keeping existing 60 FPS motion-blur bootanimation.zip...")
 
-    print("5. Building & signing static 'F' Branding RROs + live-toggleable Liquid Glass RROs...")
+    print("5. Building and signing Android resource overlays...")
     cfg_default = make_res_config()
     cfg_night = make_res_config(sdk=8, ui_mode=0x20)
 
@@ -1040,6 +956,9 @@ def main():
             c_der_bytes,
             cert_pem,
         )
+
+        if args.logo_only:
+            return
 
         # 5c. Mutable Liquid Glass Framework Overlay (Control Center panel + inner Quick Settings tiles & cards)
         build_value_rro(

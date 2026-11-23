@@ -950,7 +950,7 @@ public:
         setViewBg(env, leftPane, makeRoundedDrawable(env, p.surfaceHero, 22.0f, dp(1), p.outlineVariant));
         setPadding(env, leftPane, dp(24), dp(24), dp(24), dp(22));
 
-        // Brand row: Google-gradient "F" Logo + FideBookOS 1.0 pill
+        // Brand row: Fident window mark + FideBookOS 1.0 pill
         jobject brandRow = makeLinear(env, false);
         env->CallVoidMethod(brandRow, setGrav, 16 /* CENTER_VERTICAL */);
         addView(env, brandRow, makeLogoView(env, 48), makeLP(env, dp(48), dp(48), 0.0f, 0, 0, dp(12), 0));
