@@ -205,6 +205,27 @@ chk "acer: headphone jack = Front Headphone" "$C" "<JackDev>HD-Audio Generic Fro
 nochk "acer: no jack device that does not exist" "$C" "Headphone Mic</JackDev>"
 chk "acer: volumes set" "$W/out-acer/gbos-gen/mixer_paths.xml" 'name="Speaker Playback Volume" value="87 87"'
 
+# Mendocino: Realtek HDA for speakers and headset, separate ACP6x DMIC.
+D=$(mk mendocino)
+cp "$W/acer/"* "$D/"
+printf ' 2 [acp6x          ]: acp6x - acp6x\n' >> "$D/cards"
+printf '02-00: DMIC capture dmic-hifi-0 :  : capture 1\n' >> "$D/pcm"
+printf 'N: Name="HD-Audio Generic Headset Mic"\n' >> "$D/input"
+gen mendocino gbos-gen Generic_1 "HD-Audio Generic" >/dev/null
+if python3 - "$W/out-mendocino/gbos-gen/audio_config.xml" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+config = ET.parse(sys.argv[1])
+assert config.findtext("SoundCardName") == "hw:Generic_1"
+assert config.findtext("HiFi/Speaker/PlaybackPCM") == "hw:Generic_1,0"
+assert config.findtext("HiFi/Mic/CapturePCM") == "hw:Generic_1,0"
+assert config.findtext("HiFi/InternalMic/CapturePCM") == "hw:acp6x,0"
+PY
+then ok "mendocino: separate ACP6x internal mic, HDA playback and headset"
+else bad "mendocino: split-card audio routing"
+fi
+
 # ---- 4. SOF, combo jack, one HDMI, only DMIC16kHz ---------------------------------------------------------------------------
 gen sofcombo gbos-gen sofrt5682 sof-rt5682 >/dev/null
 C=$W/out-sofcombo/gbos-gen/audio_config.xml

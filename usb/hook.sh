@@ -997,7 +997,14 @@ fidebook_rewrite_partition_prop() { # $1=src_prop $2=tmp_prop $3=part_prefix ("s
       echo "persist.fidebook.liquid_glass=${LIQUID_GLASS:-1}"
       echo "persist.fidebook.liquid_glass_level=${LIQUID_GLASS_LEVEL:-2}"
       echo "persist.fidebook.motion_blur=${MOTION_BLUR:-ui}"
-      echo "ro.surface_flinger.enable_layer_caching=true"
+      # RADV identifies Launcher and SystemUI by their original AHBs. Layer
+      # caching can flatten those buffers and the backdrop into a single
+      # untagged texture before the glass pass sees them.
+      if [ "${GPU_HW_RADV:-0}" = 1 ]; then
+        echo "ro.surface_flinger.enable_layer_caching=false"
+      else
+        echo "ro.surface_flinger.enable_layer_caching=true"
+      fi
       echo "bluetooth.device.default_name=$DEV_NAME"
       if [ -f "${G:-/fidebook/fidebook}/branding/wallpaper.jpg" ]; then
         echo "ro.config.wallpaper=/data/local/tmp/fidebook_wallpaper.jpg"

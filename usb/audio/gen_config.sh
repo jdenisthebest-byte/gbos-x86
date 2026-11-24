@@ -15,7 +15,7 @@
 #   pcm0 HDA Analog (playback+capture), pcm31 HDA Analog Deep Buffer, pcm3/4/5 HDMI1..3, pcm6 DMIC (48 kHz 2ch), pcm7 DMIC16kHz;
 #   inputs "<name> Headphone", "<name> Mic", "<name> HDMI/DP,pcm=3|4|5".
 # Mapping: Speaker/Headphone = first non-HDMI playback PCM; Mic (headset jack) = first analog capture PCM; InternalMic = the DMIC
-# capture PCM when the card has one (SOF), else the analog capture PCM (legacy HDA: the codec's own mic pin); HDMI1..3 = the
+# capture PCM when the card has one (SOF), then the ACP6x DMIC if present, then the analog capture PCM (legacy HDA); HDMI1..3 = the
 # HDMI/DP playback PCMs in device order (an HDMI section with no PCM is dropped; sections are optional). JackDev = the real input
 # device names found in INPUTS. Anything that cannot be determined keeps the template value (= the old behaviour).
 set -e
@@ -54,7 +54,28 @@ if [ -n "$CARDNO" ] && [ -f "$ASOUND/pcm" ]; then
   ' "$ASOUND/pcm")"
 fi
 [ -n "$DMIC" ] || DMIC=$DMIC16
-IMIC=${DMIC:-$ACP}
+IMIC=
+[ -z "$ACP" ] || IMIC="hw:$CID,$ACP"
+if [ -n "$DMIC" ]; then
+  IMIC="hw:$CID,$DMIC"
+elif [ -n "$APB" ] && [ -f "$ASOUND/pcm" ]; then
+  # Mendocino exposes the built-in digital mic on a separate ACP6x ALSA
+  # card. Keep HDA as the mixer/playback card and keep its headset route.
+  ACP_CARD=$(sed -n 's/^ *\([0-9][0-9]*\) \[acp6x *\].*/\1/p' "$ASOUND/cards" | head -n 1)
+  if [ -n "$ACP_CARD" ]; then
+    ACP_DMIC=$(awk -v card="$ACP_CARD" '
+      /^[0-9]+-[0-9]+:/ {
+        split($1, pcm, "-")
+        if (pcm[1] + 0 == card + 0 && tolower($0) ~ /dmic/ &&
+            $0 ~ / : capture [1-9]/ && $0 !~ / : playback /) {
+          print pcm[2] + 0
+          exit
+        }
+      }
+    ' "$ASOUND/pcm")
+    [ -z "$ACP_DMIC" ] || IMIC="hw:acp6x,$ACP_DMIC"
+  fi
+fi
 H1=; H2=; H3=; i=0
 for d in $HDMI; do i=$((i+1)); [ $i = 1 ] && H1=$d; [ $i = 2 ] && H2=$d; [ $i = 3 ] && H3=$d; done
 
@@ -89,7 +110,7 @@ if [ -n "$APB" ]; then
       if (sec == "HDMI1") setpcm(h1); if (sec == "HDMI2") setpcm(h2); if (sec == "HDMI3") setpcm(h3)
     }
     sec != "" && /<CapturePCM>/ {
-      if (sec == "InternalMic" && imic != "") setpcm(imic)
+      if (sec == "InternalMic" && imic != "") sub(/hw:[^<,]*,[0-9]*/, imic)
       if (sec == "Mic" && acp != "") setpcm(acp)
     }
     sec != "" && /<JackDev>/ {
