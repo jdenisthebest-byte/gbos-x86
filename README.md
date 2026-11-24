@@ -13,7 +13,7 @@
 - **Liquid Glass Cross-Window Background Refraction + Live Settings Toggle:**
   - Real-time GPU optical **Liquid Glass** across the **Taskbar / Dock**, **Control Center / Quick Settings**, and **App Menu / All Apps Drawer** (`tools/radv-android/fidebook_liquid_glass.h`), adapted from open-source Android Liquid Glass projects **[`Kyant0/AndroidLiquidGlass`](https://github.com/Kyant0/AndroidLiquidGlass)** (`Backdrop`, Apache-2.0) and **[`styropyr0/Prismal`](https://github.com/styropyr0/Prismal)** (MIT): rounded-box SDF meniscus dome normals, physical Snell's-law refraction (`IOR = 1.52`), 3-channel RGB prismatic dispersion, `1.26x` vibrancy boost, and Fresnel + dual Blinn-Phong crystal rim highlights while keeping foreground icons, text, and sliders 100% sharp.
   - Native Material 3 **"Liquid Glass & Motion"** screen injected directly into **Settings -> Display & touch** and the **Settings Homepage** (`FideBookVisualSettings.apk`), allowing instant ON/OFF switching (`persist.fidebook.liquid_glass` + live mutable RRO overlays `FideBookGlass{Framework,Launcher,SystemUI}Overlay.apk`), Refraction Lens Depth (`Subtle` / `Balanced` / `Expressive`), and Scroll Motion Blur with **zero reboot required**.
-- **FideBook AI:** Open it from the app drawer or share selected text to it. Add an OpenAI-compatible HTTPS API base URL, model ID, and API key to use chat, summaries, Help me write, translation, explanations, and action items. Requests go to the configured provider when you send them.
+- **FideBook AI:** Open it from the app drawer or share selected text to it. Add an OpenAI-compatible HTTPS API base URL, model ID, and API key, then choose **Test & save**: one tiny probe checks the URL, DNS, TLS, key, and model and reports the provider's own error text before anything is saved. Chat, summaries, Help me write, translation, explanations, and action items then go to the configured provider.
 - **FideBookOS Visual Identity:**
   - Four-panel Fident window mark across the **Desktop Dock / Taskbar** (`FideBookLauncherOverlay.apk`), **Settings** (`FideBookSettingsOverlay.apk` across `default`, `mdpi..xxhdpi`, `sw600dp`, and `anydpi-v24`), **60 FPS Motion-Blur Boot Animation** (`usb/branding/bootanimation.zip`), **Graphical Boot Menu & Installer**, **First-Boot Setup Wizard**, and **Liquid Glass & Motion Settings**.
   - Identifies cleanly as **`FideBook`** running **`FideBookOS 1.25`** across Settings > About, Bluetooth, Quick Share, and Chrome while preserving Google Play / GMS device certification.
@@ -52,6 +52,8 @@ Boot from USB (**F12** / **F2** / **Esc** UEFI boot menu, Secure Boot off) to la
 
 ```sh
 sh tools/test_fidebook_release.sh
+sh tools/fidebook-ai/test.sh
+sh tools/radv-android/test_glass_shaders.sh
 sh tools/test_gpu_select.sh
 sh tools/test_bt_init.sh
 sh tools/test_device_model.sh

@@ -20,7 +20,7 @@ integration must use **exactly 32 bytes** for both pipeline ranges and uploads:
 | 12 | `int` / `int32_t` | `level` (1 subtle, 2 balanced, 3 expressive) |
 | 16 | `int` / `int32_t` | `bg_valid` |
 | 20 | `int` / `int32_t` | `bg_swizzle` (swap backdrop R/B if nonzero) |
-| 24 | `int` / `int32_t` | `blur_px` (0 disables blur; clamped to 0–24 pixels) |
+| 24 | `int` / `int32_t` | `blur_px` (0 disables blur; driver clamps to 0–40 pixels) |
 | 28 | `int` / `int32_t` | `reserved` (ignored; initialize to zero) |
 
 The motion-blur estimator uses an eight-byte `ivec2 dims` block. The producer
@@ -75,8 +75,6 @@ before `floor`/`fract`, then clamp at the image edges.
 
 Run `sh tools/radv-android/test_glass_shaders.sh` from the repository root. The
 suite compiles these sources, dispatches the actual detector and apply SPIR-V
-with the host Vulkan loader on CPU-only lavapipe by default, and checks readback.
-It needs ons the actual detector and apply SPIR-V
 with the host Vulkan loader on CPU-only lavapipe by default, and checks readback.
 It needs only cached shader tools, a C compiler, Vulkan headers/loader, lavapipe,
 and Python's standard library. `FIDEBOOK_TEST_VALIDATION=1` optionally requires

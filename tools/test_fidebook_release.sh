@@ -2,8 +2,9 @@
 # End-to-end validation suite for FideBookOS 1.25:
 #   1. Zero leftover gbos branding in usb/
 #   2. Visual branding assets, 60 FPS motion-blur bootanimation.zip, 5 v2-signed RRO overlays
-#      (with verified ResTable_config byte offsets), FideBookSetup.apk & FideBookVisualSettings.apk
+#      (with verified ResTable_config byte offsets), FideBookSetup.apk, FideBookVisualSettings.apk
 #      (zero libc++_shared.so dependency, 16KB aligned, IA_SETTINGS Display & Homepage injection)
+#      and the v2-signed, pure-Java FideBookAI.apk (connection test UI)
 #   3. Material 3 FideBook Setup Wizard first-boot lifecycle + live Settings Liquid Glass --fx toggle
 #   4. ARM64 mobile app native bridge auto-switch (libndk_translation.so on AMD Ryzen / non-AVX-512)
 #   5. Acer 04f2:b79c + generic UVC laptop webcam configuration & VAAPI JPEG fix
@@ -27,7 +28,7 @@ else
 fi
 
 # 2. Boot animation + wallpaper + signed RRO overlays + signed Material 3 Setup APK
-python3 - "$ROOT" <<'PY' && ok "branding: bootanimation (60fps ZIP_STORED), wallpaper, RRO overlays & FideBookSetup.apk (v2 signed + 16KB aligned)" || bad "branding/APK check failed"
+python3 - "$ROOT" <<'PY' && ok "branding: bootanimation (60fps ZIP_STORED), wallpaper, RRO overlays, Setup/Visual/AI APKs (v2 signed, 16KB aligned)" || bad "branding/APK check failed"
 import hashlib, io, struct, sys, zipfile, zlib
 from pathlib import Path
 
@@ -197,7 +198,36 @@ for app_name, so_rel in (
             ax = z.read("AndroidManifest.xml")
             for req_s in ("com.android.settings.action.IA_SETTINGS", "com.android.settings.category.ia.display", "com.android.settings.category.ia.homepage"):
                 assert req_s.encode("utf-16le") in ax, f"missing {req_s} in FideBookVisualSettings.apk"
+
+# FideBook AI: pure-Java OpenAI-compatible client with a live connection test.
+ai_apk = root / "usb/branding/app/FideBookAI.apk"
+check_apk_v2(ai_apk)
+with zipfile.ZipFile(io.BytesIO(ai_apk.read_bytes()), "r") as z:
+    dex = z.read("classes.dex")
+    assert dex[:8] == b"dex\n039\x00", f"unexpected AI dex header {dex[:8]!r}"
+    adler, = struct.unpack_from("<I", dex, 8)
+    assert (zlib.adler32(dex[12:]) & 0xFFFFFFFF) == adler
+    assert hashlib.sha1(dex[32:]).digest() == dex[12:32]
+    ax = z.read("AndroidManifest.xml")
+    for req_s in ("android.permission.INTERNET", "android.intent.action.SEND", "text/plain"):
+        assert req_s.encode("utf-16le") in ax, f"missing {req_s} in FideBookAI.apk"
+    for req_s in (b"Test & save", b"/chat/completions", b"Connection verified."):
+        assert req_s in dex, f"missing {req_s!r} in FideBookAI classes.dex"
+    assert not [n for n in z.namelist() if n.startswith("lib/")], "FideBookAI must not need a native library"
 PY
+
+# 2b. FideBook AI: connection validation/error checks + Android compile
+if { [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/javac" ]; } \
+   || command -v javac >/dev/null 2>&1 \
+   || ls "$HOME"/.local/buildtools/jdk-*/bin/javac >/dev/null 2>&1; then
+  if sh "$ROOT/tools/fidebook-ai/test.sh" >"$W/ai-test.log" 2>&1; then
+    ok "FideBook AI: 56 connection checks, Android-free validator, Android sources compile"
+  else
+    bad "FideBook AI checks failed"; tail -20 "$W/ai-test.log"
+  fi
+else
+  echo "skip FideBook AI checks (no JDK)"
+fi
 
 # 3. Test First-Boot-Only OOBE Lifecycle (usb/oobe_apply.sh)
 OOBE_T="$W/oobe"

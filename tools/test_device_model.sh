@@ -63,9 +63,9 @@ grep -qi 'Googlebook' "$W/vendor.out.prop" "$W/product.out.prop" "$W/system_ext.
 grep -q '^ro.product.build.fingerprint=ASUS/lapis/lapis:17/CL3B.260622.276.R5/16693588:user/release-keys$' "$W/product.out.prop" \
   && ok "GMS fingerprint preserved untouched" || bad "GMS fingerprint altered!"
 
-grep -q '^ro.build.display.id=FideBookOS 1.0 Stable$' "$W/system.out.prop" \
-  && grep -q '^ro.build.display.id=FideBookOS 1.0 Stable$' "$W/product.out.prop" \
-  && ok "ro.build.display.id=FideBookOS 1.0 Stable" || bad "display.id missing"
+grep -Fxq 'ro.build.display.id=FideBookOS 1.25' "$W/system.out.prop" \
+  && grep -Fxq 'ro.build.display.id=FideBookOS 1.25' "$W/product.out.prop" \
+  && ok "ro.build.display.id=FideBookOS 1.25" || bad "wrong display.id"
 
 grep -q 'protected_vm' "$W/vendor.out.prop" && bad "protected_vm not hidden" || ok "protected_vm.supported hidden"
 grep -q '^ro.sf.lcd_density=260$' "$W/vendor.out.prop" && ok "stock density kept when DENSITY unset" || bad "density changed without DENSITY"
