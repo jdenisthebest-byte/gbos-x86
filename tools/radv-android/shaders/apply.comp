@@ -22,7 +22,7 @@ void main() {
     // tinted in the bottom 20%.
     if (p.y >= pc.dims.y - pc.dock_rows &&
         center.a >= 250.0 / 255.0 &&
-        matches_taskbar_carrier(center, short_strip ? 0.10 : 0.03)) {
+        matches_taskbar_carrier(center, short_strip ? 0.06 : 0.03)) {
         // Launcher forces the paint alpha opaque. Write back the overlay's
         // translucent tint in premultiplied form before client composition.
         const float opacity = 72.0 / 255.0;
