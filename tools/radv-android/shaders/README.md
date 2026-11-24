@@ -27,9 +27,14 @@ The motion-blur estimator uses an eight-byte `ivec2 dims` block. The producer
 apply pass adds two 32-bit fields at offsets 8 and 12 for motion blur and the
 taskbar region. In Launcher frames it converts the FideBook taskbar tint to
 premultiplied alpha 72/255 before composition. Short taskbar surfaces use the
-whole buffer. Full-height surfaces use the bottom 20%, capped at 148 pixels.
-The alpha correction is controlled by the live Liquid Glass toggle and runs
-independently of the Motion Blur setting.
+whole buffer and tint every non-foreground pixel, so no transparent gaps appear
+between icons. Full-height surfaces use the bottom 20%, capped at 148 pixels,
+and only the exact carrier colour. The alpha correction is controlled by the
+live Liquid Glass toggle and runs independently of the Motion Blur setting.
+
+Control Center and the App Menu are **blur-only**: the apply shader skips the
+lens/dispersion/rim path for panel rects and uses a five-tap frosted backdrop
+with failed taps skipped, so glyphs never punch holes.
 
 Detector bindings: 0–2 = premultiplied RGBA8 overlay storage images; 3 = box SSBO.
 Dispatch exactly one 256-invocation workgroup. Apply bindings: 0 = real pre-glass
@@ -49,7 +54,7 @@ space and channel order; these shaders do not discover Android layer transforms.
 - For a translucent footprint, recover the scene only with inverse premultiplied
   SRC_OVER: `(u_comp.rgb - overlay_stack.rgb) / (1 - overlay_stack.a)`.
   All supplied overlays must actually match the real `u_comp` composition.
-  Transmission below 0.42 is conservatively treated as non-invertible.
+  Transmission below 0.18 is conservatively treated as non-invertible.
 - With `bg_valid = 0`, binding 6 can hold a safe dummy and the shader ignores it.
 - `bg_valid = 1` lets every glass region sample binding 6. The Android driver
   supplies it only from an eligible, near-panel-sized image bound by command

@@ -120,7 +120,7 @@ def clean_sample(frame, x, y):
         return rgb[::-1] if frame.bg_swizzle else rgb
     ov = overlay_at(frame, x, y)
     trans = 1.0 - ov[3]
-    if trans >= 0.42:
+    if trans >= 0.18:
         comp = pixel(frame.comp, frame.width, x, y)
         return tuple(clamp((comp[i] - ov[i]) / trans) for i in range(3))
     return None
@@ -175,8 +175,26 @@ def reference(frame, boxes, x, y, wrong_half_pixel=False, achromatic=False):
     distance, rel, half, radius, bevel, kind = hit
     ov = overlay_at(frame, x, y)
     opaque_carrier = kind < 1.5 and carrier(ov)
-    if ov[3] < 0.085 or (not frame.bg_valid and (opaque_carrier or 1.0 - ov[3] < 0.42)):
+    if ov[3] < 0.085 or (not frame.bg_valid and (opaque_carrier or 1.0 - ov[3] < 0.18)):
         return original
+    if kind >= 1.5:
+        radius = clamp(frame.blur_px * 1.5 + 6.0, 6.0, 24.0)
+        centre = clean_sample(frame, x, y)
+        if centre is None:
+            return original
+        acc = [v * 0.72 for v in centre]
+        total = 0.72
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            tap = clean_sample(frame, int(x + dx * radius), int(y + dy * radius))
+            if tap is not None:
+                acc = [acc[i] + tap[i] * 0.07 for i in range(3)]
+                total += 0.07
+        frost = [v / max(total, 0.001) for v in acc]
+        final = [frost[i] * (1.0 - ov[3]) + ov[i] for i in range(3)]
+        aa = clamp(0.5 - distance)
+        result = tuple(int(clamp(original[i] / 255.0 * (1.0 - aa) + final[i] * aa) * 255.0 + 0.5)
+                       for i in range(3))
+        return (*result, original[3])
     dx = sdf((rel[0] + 1, rel[1]), half, radius) - sdf((rel[0] - 1, rel[1]), half, radius)
     dy = sdf((rel[0], rel[1] + 1), half, radius) - sdf((rel[0], rel[1] - 1), half, radius)
     grad = normalize((dx, dy)) if dx * dx + dy * dy > 1e-5 else (0.0, -1.0)
@@ -506,7 +524,7 @@ class Suite:
         empty = bytes(len(base))
         layers = (bytes((5, 5, 5, 36)) * (width * height), empty, empty)
         comp = compose(base, layers)
-        geometry = [((24, 20, 232, 172), (20.0, 34.0, 2.0, 0.0))]
+        geometry = [((24, 20, 232, 172), (20.0, 34.0, 1.0, 0.0))]
         frames = [Frame(width, height, comp, layers, base, level=level,
                         blur_px=4, boxes=geometry) for level in (1, 2, 3)]
         outputs, boxes = self.dispatch('dispersion-depth', frames)

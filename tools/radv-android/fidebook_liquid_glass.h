@@ -103,6 +103,12 @@ struct fidebook_glass_ctx {
     * the image is destroyed, so stale frames are never refracted. */
    struct radv_image *pending_bg;
 
+   /* Last validated backdrop, kept briefly so an alternating composition or a
+    * partial redraw cannot make the taskbar flicker between refraction and
+    * inversion. Cleared when the image is destroyed or glass is turned off. */
+   struct radv_image *last_bg;
+   uint64_t last_bg_ns;
+
    /* The scratch images are device-wide. Serialise the whole effect onto one
     * queue so independent VkQueues cannot overwrite them concurrently. */
    VkQueue owner_queue;
@@ -349,6 +355,10 @@ fidebook_glass_on_image_destroy(struct radv_device *device, struct radv_image *i
    ctx->pending_count = dst;
    if (ctx->pending_bg == image)
       ctx->pending_bg = NULL;
+   if (ctx->last_bg == image) {
+      ctx->last_bg = NULL;
+      ctx->last_bg_ns = 0;
+   }
    for (uint32_t i = 0; i < FIDEBOOK_GLASS_MAX_LIVE; i++) {
       if (ctx->live_imgs[i] == image) {
          ctx->live_imgs[i] = NULL;
@@ -435,8 +445,11 @@ fidebook_glass_note_image_locked(struct radv_device *device, struct fidebook_gla
       uint64_t cur_area = ctx->pending_bg
                              ? (uint64_t)ctx->pending_bg->vk.extent.width * ctx->pending_bg->vk.extent.height
                              : 0;
-      if (!ctx->pending_bg || new_area >= cur_area)
+      if (!ctx->pending_bg || new_area >= cur_area) {
          ctx->pending_bg = image;
+         ctx->last_bg = image;
+         ctx->last_bg_ns = fidebook_now_ns();
+      }
    }
 }
 
@@ -733,7 +746,12 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
 
    /* Accept only a near-panel-sized backdrop from this composition; anything
     * smaller is an app layer, not what lies behind the dock. */
+   /* Prefer this composition's backdrop; fall back to the last validated one
+    * for 200 ms so alternating/partial compositions do not flicker. */
+   uint64_t bg_now = fidebook_now_ns();
    struct radv_image *bg_src = ctx->pending_bg;
+   if (!bg_src && ctx->last_bg && bg_now - ctx->last_bg_ns <= 200000000ULL)
+      bg_src = ctx->last_bg;
    int bg_swizzle = 0;
    if (bg_src) {
       if (bg_src == target_img || !fidebook_glass_image_eligible(bg_src) ||
@@ -1033,6 +1051,8 @@ radv_QueueSubmit2(VkQueue _queue, uint32_t submitCount, const VkSubmitInfo2 *pSu
    if (level <= 0) {
       ctx->pending_count = 0;
       ctx->pending_bg = NULL;
+      ctx->last_bg = NULL;
+      ctx->last_bg_ns = 0;
       ctx->last_glass_ns = 0;
       simple_mtx_unlock(&ctx->mtx);
       return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);

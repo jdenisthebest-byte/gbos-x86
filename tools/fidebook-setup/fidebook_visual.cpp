@@ -418,12 +418,12 @@ public:
         setPadding(env, banner, dp(18), dp(14), dp(18), dp(14));
         setViewBg(env, banner, makeRoundedDrawable(env, liquidGlass ? p.successBg : p.surfaceHero, 18.0f, dp(1), p.outlineVariant));
         addView(env, banner, makeText(env,
-                liquidGlass ? "Liquid Glass Optics Active — Taskbar, Control Center & App Menu"
+                liquidGlass ? "Liquid Glass Active — Taskbar refraction + frosted Control Center & App Menu"
                             : "Liquid Glass Disabled — Using Standard Material 3 Solid Panels",
                 14.0f, liquidGlass ? p.successFg : p.onSurface, true),
                 makeLP(env, -1, -2));
         addView(env, banner, makeText(env,
-                "GPU Snell's-law meniscus refraction (IOR 1.54), 3-channel RGB prismatic dispersion, and Fresnel crystal rim sheen — toggled live with zero reboot.",
+                "GPU Snell's-law meniscus refraction (IOR 1.54), 3-channel RGB prismatic dispersion, and Fresnel crystal rim sheen on the taskbar; frosted multi-tap blur on Control Center & App Menu — toggled live with zero reboot.",
                 12.5f, p.onSurfaceVariant, false, 1.35f),
                 makeLP(env, -1, -2, 0.0f, 0, dp(4), 0, 0));
         addView(env, content, banner, makeLP(env, -1, -2, 0.0f, 0, 0, 0, dp(18)));
