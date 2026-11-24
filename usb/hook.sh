@@ -432,9 +432,9 @@ if [ -d "$G/branding/overlays" ] && [ -d /new/product/overlay ]; then
   fi
 fi
 
-# Inject FideBookVisualSettings.apk into /system/app so Android Settings (TileUtils IA_SETTINGS)
-# surfaces "Liquid Glass & Motion" natively in Settings -> Display & touch and Settings Homepage
-if [ -f "$G/branding/app/FideBookVisualSettings.apk" ] && [ -d /new/system/app ]; then
+# Preinstall the visual settings tile and the standalone AI text tools.
+if [ -d /new/system/app ] && { [ -f "$G/branding/app/FideBookVisualSettings.apk" ] ||
+                               [ -f "$G/branding/app/FideBookAI.apk" ]; }; then
   mkdir -p /tmp/sysapp
   if mount --bind /new/system/app /tmp/sysapp \
      && { mount -t tmpfs -o mode=0755,context=u:object_r:system_file:s0 tmpfs /new/system/app 2>/dev/null \
@@ -448,11 +448,14 @@ if [ -f "$G/branding/app/FideBookVisualSettings.apk" ] && [ -d /new/system/app ]
         touch "/new/system/app/$_san" && mount --bind "$_sa" "/new/system/app/$_san"
       fi
     done
-    mkdir -p -m 0755 /new/system/app/FideBookVisualSettings
-    if cp "$G/branding/app/FideBookVisualSettings.apk" /new/system/app/FideBookVisualSettings/FideBookVisualSettings.apk \
-       && chmod 0644 /new/system/app/FideBookVisualSettings/FideBookVisualSettings.apk; then
-      log "hook: FideBookVisualSettings.apk active in /system/app (Liquid Glass & Motion Settings entry)"
-    fi
+    for _fbapp in FideBookVisualSettings FideBookAI; do
+      [ -f "$G/branding/app/$_fbapp.apk" ] || continue
+      _fbdir=/new/system/app/$_fbapp
+      if mkdir -p -m 0755 "$_fbdir" && cp "$G/branding/app/$_fbapp.apk" "$_fbdir/$_fbapp.apk" \
+         && chmod 0644 "$_fbdir/$_fbapp.apk"; then
+        log "hook: $_fbapp.apk active in /system/app"
+      fi
+    done
   else
     log "hook: /system/app tmpfs mount FAILED"
   fi
@@ -622,6 +625,13 @@ service fidebook_crashlog /system/bin/logcat -b crash -v threadtime -f /postinst
     user root
     group root log
     seclabel u:r:shell:s0
+
+# Keep graphics startup and glass pass markers even with full telemetry off.
+service fidebook_glasslog /system/bin/logcat -b main -v threadtime -r 64 -n 1 -f /postinstall/fidebook/logs/boot-$N/glass.txt -s FideBookGlass:I RenderEngine:I
+    user root
+    group root log
+    seclabel u:r:shell:s0
+    disabled
 
 # Ensure Play Store is enabled in headless user 0 so MultiUserCoordinatorService can bind
 service fidebook_play_repair /system/bin/pm enable --user 0 com.android.vending
@@ -898,6 +908,7 @@ $TELEMETRY_POST_FS
 on post-fs-data
 $TELEMETRY_POST_FS
     start fidebook_crashlog
+    start fidebook_glasslog
     start fidebook_ksu
 RC
 
@@ -1023,6 +1034,7 @@ fidebook_rewrite_partition_prop "${NEWROOT:-/new}/system_ext/etc/build.prop" /tm
 
 DROP='^ro.boot.hypervisor.protected_vm.supported=|^ro.surface_flinger.has_wide_color_display=|^ro.surface_flinger.has_HDR_display=|^ro.product.(vendor\.)?(model|marketname)='
 [ "$GPU_SW" = 1 ] && DROP="$DROP|^ro.surface_flinger.supports_background_blur=|^persist.sys.sf.disable_blurs=|^ro.launcher.blur.appLaunch=|^log.tag.drmhwc=|^persist.log.tag.drmhwc=|^ro.vendor.hwc.use_overlay_planes=|^vendor.hwc.drm.use_overlay_planes=|^vendor.hwc.drm.scale_with_gpu=|^vendor.hwc.drm.enable_color_pipeline=|^vendor.hwc.use_log_gamma_lut=|^vendor.hwc.backend_override=|^ro.hwui.use_vulkan=|^ro.surface_flinger.default_composition_pixel_format=|^debug.renderengine.backend=|^debug.renderengine.graphite=|^debug.renderengine.graphite_desktop_optin=|^debug.renderengine.vulkan=|^ro.hwui.render_ahead=|^ro.surface_flinger.max_frame_buffer_acquired_buffers=|^debug.sf.enable_gl_backpressure="
+[ "${GPU_HW_RADV:-0}" = 1 ] && DROP="$DROP|^debug.hwui.renderer="
 [ -n "$DENSITY" ] && DROP="$DROP|^ro.sf.lcd_density="
 { grep -v -E "$DROP" /new/vendor/build.prop
   echo "ro.surface_flinger.has_wide_color_display=false"
@@ -1046,8 +1058,10 @@ DROP='^ro.boot.hypervisor.protected_vm.supported=|^ro.surface_flinger.has_wide_c
     echo "vendor.hwc.drm.use_overlay_planes=0"
     if [ "${GPU_HWUI_VULKAN:-auto}" = 0 ] || [ "${GPU_HWUI_VULKAN:-auto}" = false ]; then
       echo "ro.hwui.use_vulkan=false"
+      echo "debug.hwui.renderer=skiagl"
     else
       echo "ro.hwui.use_vulkan=true"
+      echo "debug.hwui.renderer=skiavk"
     fi
     echo "debug.renderengine.backend=skiavkthreaded"
     echo "debug.renderengine.vulkan=true"

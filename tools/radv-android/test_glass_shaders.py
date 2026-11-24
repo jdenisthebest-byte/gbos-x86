@@ -153,7 +153,7 @@ def normalize(vector):
     return tuple(v / length for v in vector)
 
 
-def reference(frame, boxes, x, y, wrong_half_pixel=False):
+def reference(frame, boxes, x, y, wrong_half_pixel=False, achromatic=False):
     """Scalar, double-precision oracle; no shader output is used as an input."""
     off = (y * frame.width + x) * 4
     original = tuple(frame.comp[off:off + 4])
@@ -205,19 +205,22 @@ def reference(frame, boxes, x, y, wrong_half_pixel=False):
     factor = eta * normal[2] - math.sqrt(k)
     depth = 34.0 if frame.level == 1 else 76.0 if frame.level == 3 else 54.0
     disp = tuple(normal[i] * factor * depth for i in range(2))
+    dispersion = 0.04 if frame.level == 1 else 0.15 if frame.level == 3 else 0.09
+    if achromatic:
+        dispersion = 0.0
     samples = [optical_sample(frame, tuple(pf[i] + disp[i] * scale for i in range(2)), wrong_half_pixel)
-               for scale in (0.985, 1.0, 1.015)]
+               for scale in (1.0 - dispersion, 1.0, 1.0 + dispersion)]
     if any(sample is None for sample in samples):
         return original
     rgb = [samples[i][i] for i in range(3)]
     blur = clamp(frame.blur_px, 0, 24)
     if blur:
-        rgb = [v * 0.40 for v in rgb]
+        rgb = [v * 0.72 for v in rgb]
         for direction in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             sample = optical_sample(frame, tuple(pf[i] + disp[i] + direction[i] * blur for i in range(2)), wrong_half_pixel)
             if sample is None:
                 return original
-            rgb = [rgb[i] + sample[i] * 0.15 for i in range(3)]
+            rgb = [rgb[i] + sample[i] * 0.07 for i in range(3)]
     luma = sum(rgb[i] * weight for i, weight in enumerate((0.2126, 0.7152, 0.0722)))
     vibrant = [clamp(luma + 1.30 * (v - luma)) for v in rgb]
     fresnel = (1.0 - normal[2]) ** 2.8 * 0.30
@@ -406,6 +409,28 @@ class Suite:
         print('PASS opaque contract: invalid/unknown=bit-exact pass-through (including forced apply box); explicit known-scene refracted=%d moving=%d swizzle=exact' %
               (changed, moving), flush=True)
 
+    def translucent_taskbar(self):
+        width, height = 321, 241
+        dock = bytearray(width * height * 4)
+        paint(dock, width, height, (40, 192, 280, 236), (4, 5, 8, 54))
+        paint(dock, width, height, (100, 203, 120, 222), (66, 133, 244, 255))
+        empty = bytes(len(dock))
+        layers = (bytes(dock), empty, empty)
+        frames = []
+        for shift in (0, 19):
+            scene = backdrop(width, height, shift)
+            frames.append(Frame(width, height, compose(scene, layers), layers, empty, blur_px=2))
+        outputs, boxes = self.dispatch('translucent-dock', frames)
+        assert all(any(params[2] == 1.0 for _, params in frame_boxes) for frame_boxes in boxes)
+        region = lambda x, y: 40 <= x < 280 and 192 <= y < 236
+        points = [(x, y) for x in range(44, 278, 13) for y in range(195, 235, 4)]
+        for frame, output, frame_boxes in zip(frames, outputs, boxes):
+            assert count_diff(output, frame.comp, 14, region, width) > 1000, 'translucent dock did not refract'
+            check_exact_mask(frame, output, lambda x, y: 100 <= x < 120 and 203 <= y < 222,
+                             'translucent dock foreground')
+            self.oracle(frame, output, frame_boxes, points)
+        print('PASS translucent dock refracts the composition without an independent backdrop', flush=True)
+
     def unavailable_samples(self):
         width, height = 97, 81
         empty = bytes(width * height * 4)
@@ -467,6 +492,35 @@ class Suite:
         print('PASS clipped edges/odd dimensions/blur/alpha: scalar max_error=%d/255; %d oracle points reject missing -0.5 texel-centre conversion' %
               (worst, sensitive), flush=True)
 
+    def dispersion_depth(self):
+        width, height = 256, 192
+        # Black and white moving-scene detail isolates channel separation from
+        # the scene's original colour. Keep the same panel geometry at each depth.
+        row = b''.join(bytes((v, v, v, 255)) for v in
+                       (36 if x // 9 % 2 else 192 for x in range(width)))
+        base = row * height
+        empty = bytes(len(base))
+        layers = (bytes((5, 5, 5, 36)) * (width * height), empty, empty)
+        comp = compose(base, layers)
+        geometry = [((24, 20, 232, 172), (20.0, 34.0, 2.0, 0.0))]
+        frames = [Frame(width, height, comp, layers, base, level=level,
+                        blur_px=4, boxes=geometry) for level in (1, 2, 3)]
+        outputs, boxes = self.dispatch('dispersion-depth', frames)
+        points = [(x, y) for y in range(23, 175, 4) for x in range(26, 232, 4)]
+        counts = []
+        for frame, output, detected in zip(frames, outputs, boxes):
+            self.oracle(frame, output, detected, points)
+            visible = 0
+            for x, y in points:
+                off = (y * width + x) * 4
+                achromatic = reference(frame, detected, x, y, achromatic=True)
+                channel_delta = [output[off + i] - achromatic[i] for i in range(3)]
+                visible += max(channel_delta) - min(channel_delta) >= 8
+            counts.append(visible)
+        assert 0 < counts[0] < counts[1] < counts[2], counts
+        print('PASS chromatic separation on grayscale through blur (Subtle/Balanced/Expressive): %s' %
+              '/'.join(map(str, counts)), flush=True)
+
     def tiny_empty(self):
         for width, height in ((1, 1), (3, 5), (17, 19)):
             base = backdrop(width, height)
@@ -482,8 +536,10 @@ class Suite:
     def run(self):
         self.moving_scene()
         self.opaque_gating()
+        self.translucent_taskbar()
         self.unavailable_samples()
         self.clipping_coordinates()
+        self.dispersion_depth()
         self.tiny_empty()
         print('GLASS_SHADER_TEST_PASS: %d cases, %d actual compute frames, %d scalar-oracle pixels; controlled synthetic input only' %
               (self.cases, self.frames, self.oracle_points), flush=True)

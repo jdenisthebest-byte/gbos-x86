@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 1000" width="900" height="1000" role="img" aria-label="Fident OS">
+  <title>Fident OS</title>
+  <desc>Four-panel window grid forming a capital F. Dark-background variant.</desc>
+  <defs>
+    <linearGradient id="fident-sweep" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="900" y2="1000">
+      <stop offset="0" stop-color="#2C6BFF"/>
+      <stop offset="0.4" stop-color="#4098FF"/>
+      <stop offset="0.74" stop-color="#4FC8FF"/>
+      <stop offset="1" stop-color="#9BEEFF"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="300" height="240" rx="56" fill="url(#fident-sweep)"/>
+  <rect x="344" y="0" width="556" height="240" rx="56" fill="url(#fident-sweep)"/>
+  <rect x="0" y="284" width="300" height="716" rx="56" fill="url(#fident-sweep)"/>
+  <rect x="344" y="284" width="300" height="240" rx="56" fill="url(#fident-sweep)"/>
+</svg>

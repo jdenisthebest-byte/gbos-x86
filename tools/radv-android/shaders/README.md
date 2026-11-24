@@ -23,8 +23,13 @@ integration must use **exactly 32 bytes** for both pipeline ranges and uploads:
 | 24 | `int` / `int32_t` | `blur_px` (0 disables blur; clamped to 0–24 pixels) |
 | 28 | `int` / `int32_t` | `reserved` (ignored; initialize to zero) |
 
-The motion-blur estimator/apply modules retain their separate eight-byte
-`ivec2 dims` push constants and original algorithm.
+The motion-blur estimator uses an eight-byte `ivec2 dims` block. The producer
+apply pass adds two 32-bit fields at offsets 8 and 12 for motion blur and the
+taskbar region. In Launcher frames it converts the FideBook taskbar tint to
+premultiplied alpha 54/255 before composition. Short taskbar surfaces use the
+whole buffer. Full-height surfaces use the bottom 20%, capped at 148 pixels.
+The alpha correction is controlled by the live Liquid Glass toggle and runs
+independently of the Motion Blur setting.
 
 Detector bindings: 0–2 = premultiplied RGBA8 overlay storage images; 3 = box SSBO.
 Dispatch exactly one 256-invocation workgroup. Apply bindings: 0 = real pre-glass
@@ -45,11 +50,12 @@ space and channel order; these shaders do not discover Android layer transforms.
   SRC_OVER: `(u_comp.rgb - overlay_stack.rgb) / (1 - overlay_stack.a)`.
   All supplied overlays must actually match the real `u_comp` composition.
   Transmission below 0.42 is conservatively treated as non-invertible.
-- **Current Android integration must set `bg_valid = 0`.** A raw app AHB or
-  producer tag is not a validated, unoccluded, fully composed scene. Binding 6
-  may hold a safe dummy, but must not be read on this path.
-- Only a caller-proven, pixel-aligned scene may enable `bg_valid = 1`, and only
-  recognized opaque taskbar carriers may use it. Unknown opaque pixels and
+- With `bg_valid = 0`, binding 6 can hold a safe dummy and the shader ignores it.
+- `bg_valid = 1` lets recognized opaque taskbar carriers sample binding 6.
+  The Android driver considers only eligible, near-panel-sized images bound
+  by command buffers submitted for the current client target. This assumes
+  the selected backdrop fills the panel; window transforms are unavailable
+  at this driver hook. Unknown opaque pixels and
   foreground icons always pass through. An unavailable optical/blur texel
   invalidates the pixel's effect; there are no neighbour searches, guessed
   opaque-neighbour backdrops, fallback samples of the glass output, or history.
@@ -58,9 +64,10 @@ space and channel order; these shaders do not discover Android layer transforms.
   Output alpha is always preserved. Do not alias output to any input.
 
 The SDF meniscus, convex dome, Snell IOR 1.54, inner QS menisci and directional
-Fresnel/specular rims remain. Dispersion is subtle (0.985/1/1.015), rather than
-0.80/1/1.22. Optional blur uses a fixed five-tap cross, with centre-only chromatic
-splitting: at most seven bilinear evaluations, independent of radius. Pixel
+Fresnel/specular rims shape the distortion. The depth setting also scales
+red and blue displacement around green by 4%, 9%, or 15%. Optional blur uses a
+five-tap cross and preserves 72% of the dispersed centre. There are at most
+seven bilinear evaluations, independent of radius. Pixel
 positions use centres (`p + 0.5`); bilinear integer-image reads subtract `0.5`
 before `floor`/`fract`, then clamp at the image edges.
 

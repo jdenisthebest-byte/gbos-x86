@@ -103,6 +103,7 @@ AHB_MEM_PRE_NEW = '''   uint64_t alloc_size = 0;
       device->ws->buffer_get_metadata(device->ws, mem->bo, &fb_md);
       AHardwareBuffer_describe(buffer, &fb_d);
       mem->fidebook_is_ahb = 1;
+      mem->fidebook_ahb_protected = (fb_d.usage & (1ULL << 14)) != 0;
       if (fb_md.size_metadata >= 232 && fb_md.metadata[56] == 0xF1DE61A5u)
          mem->fidebook_ahb_tag = fb_md.metadata[57];
       else if (fb_d.usage & 0x1000ULL)
@@ -115,6 +116,7 @@ DMH_OLD = '''   uint32_t heap_index;
 DMH_NEW = '''   uint32_t heap_index;
    uint32_t fidebook_ahb_tag;
    uint8_t fidebook_is_ahb;
+   bool fidebook_ahb_protected;
    uint64_t alloc_size;'''
 
 MBLUR_INC_OLD = '''bool
@@ -225,6 +227,7 @@ IC_BIND_NEW = '''      const uint64_t addr = radv_buffer_get_va(mem->bo);
       if (mem->fidebook_is_ahb) {
          extern void fidebook_glass_register_image(struct radv_device *device, struct radv_image *image);
          image->fidebook_is_ahb = 1;
+         image->fidebook_protected = mem->fidebook_ahb_protected;
          if (mem->fidebook_ahb_tag && !image->fidebook_tag)
             image->fidebook_tag = mem->fidebook_ahb_tag;
          fidebook_glass_register_image(device, image);
@@ -247,16 +250,40 @@ IC_DESTROY_NEW = '''   if (!image)
 CBH_P = 'src/amd/vulkan/radv_cmd_buffer.h'
 CBH_OLD = '''   VkCommandBufferUsageFlags usage_flags;'''
 CBH_NEW = '''   VkCommandBufferUsageFlags usage_flags;
-   struct radv_image *fidebook_client_target;'''
+   struct radv_image *fidebook_client_target;
+#if DETECT_OS_ANDROID
+   struct radv_image *fidebook_hwui_target;
+   VkImageLayout fidebook_hwui_layout;
+   uint32_t fidebook_hwui_external_family;
+   uint32_t fidebook_sampled_count;
+   uint64_t fidebook_sampled_ids[64];
+#endif'''
 
 CBC_P = 'src/amd/vulkan/radv_cmd_buffer.c'
 CBC_RESET_OLD = '''   vk_command_buffer_reset(&cmd_buffer->vk);'''
 CBC_RESET_NEW = '''   vk_command_buffer_reset(&cmd_buffer->vk);
-   cmd_buffer->fidebook_client_target = NULL;'''
+   cmd_buffer->fidebook_client_target = NULL;
+#if DETECT_OS_ANDROID
+   cmd_buffer->fidebook_hwui_target = NULL;
+   cmd_buffer->fidebook_sampled_count = 0;
+#endif'''
 
 CBC_BEGIN_CB_OLD = '''   vk_command_buffer_begin(&cmd_buffer->vk, pBeginInfo);'''
 CBC_BEGIN_CB_NEW = '''   vk_command_buffer_begin(&cmd_buffer->vk, pBeginInfo);
-   cmd_buffer->fidebook_client_target = NULL;'''
+   cmd_buffer->fidebook_client_target = NULL;
+#if DETECT_OS_ANDROID
+   cmd_buffer->fidebook_hwui_target = NULL;
+   cmd_buffer->fidebook_sampled_count = 0;
+#endif'''
+
+CBC_HWUI_RELEASE_OLD = """   enum rgp_barrier_reason barrier_reason;
+
+   if (cmd_buffer->vk.runtime_rp_barrier) {"""
+CBC_HWUI_RELEASE_NEW = """#if DETECT_OS_ANDROID
+   extern void fidebook_note_hwui_release(struct radv_cmd_buffer *, const VkDependencyInfo *);
+   fidebook_note_hwui_release(cmd_buffer, pDependencyInfo);
+#endif
+""" + CBC_HWUI_RELEASE_OLD
 
 CBC_BEGIN_RENDER_OLD = '''   VK_FROM_HANDLE(radv_cmd_buffer, cmd_buffer, commandBuffer);
 
@@ -299,9 +326,14 @@ CBC_BIND_DS_OLD = '''      if (!set)
 CBC_BIND_DS_NEW = '''      if (!set)
          continue;
 #if DETECT_OS_ANDROID
-      if (bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS && set->header.fidebook_sampled_id) {
-         extern void fidebook_glass_note_sampled_id(struct radv_device *device, uint64_t img_id);
-         fidebook_glass_note_sampled_id(device, set->header.fidebook_sampled_id);
+      const uint64_t fb_id = set->header.fidebook_sampled_id;
+      if (bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS && fb_id &&
+          cmd_buffer->fidebook_sampled_count < ARRAY_SIZE(cmd_buffer->fidebook_sampled_ids)) {
+         uint32_t fb_i = 0;
+         while (fb_i < cmd_buffer->fidebook_sampled_count && cmd_buffer->fidebook_sampled_ids[fb_i] != fb_id)
+            fb_i++;
+         if (fb_i == cmd_buffer->fidebook_sampled_count)
+            cmd_buffer->fidebook_sampled_ids[cmd_buffer->fidebook_sampled_count++] = fb_id;
       }
 #endif
 
@@ -322,13 +354,12 @@ DSC_IMPL_OLD = '''      ptr += binding_layout->size * writeset->dstArrayElement 
 DSC_IMPL_NEW = '''#if DETECT_OS_ANDROID
       if ((writeset->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
            writeset->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) && writeset->pImageInfo) {
-         extern void fidebook_glass_note_sampled_image(struct radv_device *device, struct radv_image *image);
+         set->header.fidebook_sampled_id = 0;
          for (j = 0; j < writeset->descriptorCount; ++j) {
             if (writeset->pImageInfo[j].imageView != VK_NULL_HANDLE) {
                VK_FROM_HANDLE(radv_image_view, fb_iv, writeset->pImageInfo[j].imageView);
                if (fb_iv && fb_iv->image && fb_iv->image->fidebook_is_ahb) {
                   set->header.fidebook_sampled_id = fb_iv->image->fidebook_img_id;
-                  fidebook_glass_note_sampled_image(device, fb_iv->image);
                }
             }
          }
@@ -544,6 +575,7 @@ patch_once(CBC_P, CBC_RESET_OLD, CBC_RESET_NEW)
 patch_once(CBC_P, CBC_BEGIN_CB_OLD, CBC_BEGIN_CB_NEW)
 patch_once(CBC_P, CBC_BEGIN_RENDER_OLD, CBC_BEGIN_RENDER_NEW, CBC_BEGIN_RENDER_PREV)
 patch_once(CBC_P, CBC_BIND_DS_OLD, CBC_BIND_DS_NEW)
+patch_once(CBC_P, CBC_HWUI_RELEASE_OLD, CBC_HWUI_RELEASE_NEW)
 patch_once(DSH_P, DSH_OLD, DSH_NEW)
 patch_once(DSC_P, DSC_OLD, DSC_NEW, DSC_PREV)
 patch_once(DSC_P, DSC_IMPL_OLD, DSC_IMPL_NEW)

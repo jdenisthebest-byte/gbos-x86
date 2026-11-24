@@ -90,25 +90,26 @@ bool sample_optical_backdrop(vec2 pos, out vec3 rgb) {
     return true;
 }
 
-// A modest five-tap cross blur, with subtle chromatic splitting only at its
-// centre. At most seven bilinear lookups, independent of radius, and no probes.
+// A five-tap cross blur with most of the weight on the dispersed centre.
+// At most seven bilinear lookups, independent of radius, and no probes.
 // blur_px = 0 retains sharp refraction; positive values clamp to 24 scene pixels.
 bool sample_refracted_backdrop(vec2 pos, vec2 disp, out vec3 rgb) {
     vec3 red, green, blue;
-    if (!sample_optical_backdrop(pos + disp * 0.985, red)) return false;
+    float dispersion = (pc.level == 1) ? 0.04 : ((pc.level == 3) ? 0.15 : 0.09);
+    if (!sample_optical_backdrop(pos + disp * (1.0 - dispersion), red)) return false;
     if (!sample_optical_backdrop(pos + disp, green)) return false;
-    if (!sample_optical_backdrop(pos + disp * 1.015, blue)) return false;
+    if (!sample_optical_backdrop(pos + disp * (1.0 + dispersion), blue)) return false;
     rgb = vec3(red.r, green.g, blue.b);
     float radius = float(clamp(pc.blur_px, 0, 24));
     if (radius == 0.0) return true;
     const vec2 DIRS[4] = vec2[4](
         vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)
     );
-    vec3 acc = rgb * 0.40;
+    vec3 acc = rgb * 0.72;
     for (int i = 0; i < 4; i++) {
         vec3 tap;
         if (!sample_optical_backdrop(pos + disp + DIRS[i] * radius, tap)) return false;
-        acc += tap * 0.15;
+        acc += tap * 0.07;
     }
     rgb = acc;
     return true;
@@ -211,7 +212,7 @@ void main() {
     float slope_sq = dot(xy_slope, xy_slope);
     vec3 normal = normalize(vec3(xy_slope, sqrt(max(1.0 - min(slope_sq, 0.88), 0.12))));
 
-    // Physical Snell refraction. Dispersion is now subtle, not 0.80/1.22 RGB.
+    // Snell refraction with depth and chromatic spread coupled to the selected level.
     float lens_depth = (pc.level == 1) ? 34.0 : ((pc.level == 3) ? 76.0 : 54.0);
     vec3 refr = refract(vec3(0.0, 0.0, -1.0), normal, 1.0 / 1.54);
     vec2 disp = refr.xy * lens_depth;
