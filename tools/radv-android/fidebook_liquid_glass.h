@@ -107,6 +107,14 @@ struct fidebook_glass_ctx {
     * queue so independent VkQueues cannot overwrite them concurrently. */
    VkQueue owner_queue;
 
+   /* Skip the full-screen pass for a few seconds after repeated record
+    * failures instead of paying the 1 s fence wait on every frame. */
+   uint32_t fail_streak;
+   uint64_t pause_until_ns;
+
+   /* Optional update-rate cap for the optical pass (0 = every composition). */
+   uint64_t last_glass_ns;
+
    VkDescriptorSetLayout det_dsl;
    VkPipelineLayout det_pl;
    VkShaderModule det_sm;
@@ -183,7 +191,8 @@ fidebook_liquid_glass_level(void)
 }
 
 /* Frosted backdrop radius: level defaults 2/4/6 px at 1080p, runtime override
- * persist.fidebook.liquid_glass_blur (px, 0 disables blur). Scales with panel height. */
+ * persist.fidebook.liquid_glass_blur (px, 0 disables blur, clamped to 24 so the
+ * five-tap shader and this property agree). Scales with panel height. */
 static int
 fidebook_glass_blur_px(int level, uint32_t height)
 {
@@ -205,9 +214,29 @@ fidebook_glass_blur_px(int level, uint32_t height)
       px = (int)(((int64_t)px * (int64_t)height + 540) / 1080);
    if (px < 2 && level > 0)
       px = 2;
-   if (px > 40)
-      px = 40;
+   if (px > 24)
+      px = 24;
    return px;
+}
+
+/* Optional optical update-rate cap. 0 / unset = update on every composition;
+ * 24..120 = at most that many glass passes per second (battery / low-end GPUs).
+ * The Launcher taskbar tint still runs per present, so the bar stays translucent
+ * while the expensive cross-window pass is throttled. */
+static uint32_t
+fidebook_glass_max_fps(void)
+{
+   char prop[32] = {0};
+   __system_property_get("persist.fidebook.liquid_glass_fps", prop);
+   if (!prop[0]) {
+      const char *env = getenv("FIDEBOOK_LIQUID_GLASS_FPS");
+      if (!env || !env[0])
+         return 0;
+      int ev = atoi(env);
+      return (ev >= 24 && ev <= 120) ? (uint32_t)ev : 0;
+   }
+   int fps = atoi(prop);
+   return (fps >= 24 && fps <= 120) ? (uint32_t)fps : 0;
 }
 
 static struct fidebook_glass_ctx *
@@ -867,7 +896,7 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
       comp_b[nc++] = (VkImageMemoryBarrier){
          VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
          VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
-         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
          VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, radv_image_to_handle(bg_src), range,
       };
    }
@@ -887,7 +916,7 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
       comp_b[nc++] = (VkImageMemoryBarrier){
          VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
          VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
-         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
          VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, radv_image_to_handle(chosen[i]), range,
       };
    }
@@ -996,7 +1025,33 @@ radv_QueueSubmit2(VkQueue _queue, uint32_t submitCount, const VkSubmitInfo2 *pSu
    const struct vk_device_dispatch_table *dt = &device->vk.dispatch_table;
 
    simple_mtx_lock(&ctx->mtx);
-   if (ctx->in_submit || level <= 0) {
+   if (ctx->in_submit) {
+      simple_mtx_unlock(&ctx->mtx);
+      return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);
+   }
+   uint64_t now = fidebook_now_ns();
+   if (level <= 0) {
+      ctx->pending_count = 0;
+      ctx->pending_bg = NULL;
+      ctx->last_glass_ns = 0;
+      simple_mtx_unlock(&ctx->mtx);
+      return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);
+   }
+   /* A record failure streak pauses the optical pass for a few seconds instead
+    * of paying a one-second fence wait on every composition. */
+   if (ctx->pause_until_ns && now < ctx->pause_until_ns) {
+      ctx->pending_count = 0;
+      ctx->pending_bg = NULL;
+      simple_mtx_unlock(&ctx->mtx);
+      return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);
+   }
+   /* Optional battery / low-end update-rate cap. Overlays are per-composition,
+    * so a throttled frame must drop them rather than refract stale content. */
+   uint32_t max_fps = fidebook_glass_max_fps();
+   if (max_fps && ctx->last_glass_ns &&
+       now - ctx->last_glass_ns < 1000000000ULL / max_fps) {
+      ctx->pending_count = 0;
+      ctx->pending_bg = NULL;
       simple_mtx_unlock(&ctx->mtx);
       return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);
    }
@@ -1021,6 +1076,10 @@ radv_QueueSubmit2(VkQueue _queue, uint32_t submitCount, const VkSubmitInfo2 *pSu
    }
 
    if (match_s < 0 || !target_img) {
+      /* Nothing from this composition was sampled for the glass pass; stale
+       * overlays/backdrop must not leak into the next composition. */
+      ctx->pending_count = 0;
+      ctx->pending_bg = NULL;
       simple_mtx_unlock(&ctx->mtx);
       return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);
    }
@@ -1052,9 +1111,18 @@ radv_QueueSubmit2(VkQueue _queue, uint32_t submitCount, const VkSubmitInfo2 *pSu
    ctx->in_submit = false;
 
    if (glass_cb == VK_NULL_HANDLE) {
+      if (++ctx->fail_streak >= 30) {
+         ctx->fail_streak = 0;
+         ctx->pause_until_ns = now + 5000000000ULL;
+         __android_log_write(ANDROID_LOG_WARN, "FideBookGlass",
+                             "Repeated glass record failures; pausing the optical pass for 5 s");
+      }
       simple_mtx_unlock(&ctx->mtx);
       return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);
    }
+   ctx->fail_streak = 0;
+   ctx->pause_until_ns = 0;
+   ctx->last_glass_ns = now;
 
    if (!ctx->logged_submit) {
       ctx->logged_submit = true;

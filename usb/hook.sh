@@ -992,7 +992,7 @@ fidebook_rewrite_partition_prop() { # $1=src_prop $2=tmp_prop $3=part_prefix ("s
   _pp="$3"
   _nb=$(fidebook_select_native_bridge)
   _pdrop="^ro\\.product\\.${_pp}\\.(model|marketname)=|^ro\\.build\\.display\\.id="
-  [ "$_pp" = "system" ] && _pdrop="$_pdrop|^ro\\.fidebook\\.version=|^persist\\.fidebook\\.(motion_blur|liquid_glass|liquid_glass_level)=|^ro\\.dalvik\\.vm\\.native\\.bridge=|^ro\\.enable\\.native\\.bridge\\.exec(64)?=|^ro\\.surface_flinger\\.enable_layer_caching=|^bluetooth\\.device\\.default_name=|^ro\\.config\\.wallpaper="
+  [ "$_pp" = "system" ] && _pdrop="$_pdrop|^ro\\.fidebook\\.version=|^persist\\.fidebook\\.(motion_blur|liquid_glass|liquid_glass_level|liquid_glass_fps)=|^ro\\.dalvik\\.vm\\.native\\.bridge=|^ro\\.enable\\.native\\.bridge\\.exec(64)?=|^ro\\.surface_flinger\\.enable_layer_caching=|^bluetooth\\.device\\.default_name=|^ro\\.config\\.wallpaper="
   {
     grep -v -E "$_pdrop" "$1"
     echo "ro.product.${_pp}.model=$DEV_NAME"
@@ -1007,6 +1007,7 @@ fidebook_rewrite_partition_prop() { # $1=src_prop $2=tmp_prop $3=part_prefix ("s
       echo "ro.enable.native.bridge.exec64=1"
       echo "persist.fidebook.liquid_glass=${LIQUID_GLASS:-1}"
       echo "persist.fidebook.liquid_glass_level=${LIQUID_GLASS_LEVEL:-2}"
+      echo "persist.fidebook.liquid_glass_fps=${LIQUID_GLASS_FPS:-0}"
       echo "persist.fidebook.motion_blur=${MOTION_BLUR:-ui}"
       # RADV identifies Launcher and SystemUI by their original AHBs. Layer
       # caching can flatten those buffers and the backdrop into a single

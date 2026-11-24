@@ -54,6 +54,7 @@ apply_live_fx() (
   _lg=$(sed -n 's/^LIQUID_GLASS=\([01a-z]*\)$/\1/p' "$OOBE_DIR/fx.cmd" | head -n 1)
   _lv=$(sed -n 's/^LIQUID_GLASS_LEVEL=\([123]\)$/\1/p' "$OOBE_DIR/fx.cmd" | head -n 1)
   _mb=$(sed -n 's/^MOTION_BLUR=\([a-z0-9]*\)$/\1/p' "$OOBE_DIR/fx.cmd" | head -n 1)
+  _lf=$(sed -n 's/^LIQUID_GLASS_FPS=\([0-9]*\)$/\1/p' "$OOBE_DIR/fx.cmd" | head -n 1)
 
   case "$_lg" in
     0|off|false)
@@ -75,6 +76,12 @@ apply_live_fx() (
     ui|all|off|0)
       setprop persist.fidebook.motion_blur "$_mb" 2>/dev/null || return 1
       upsert_cfg_key MOTION_BLUR "$_mb"
+      ;;
+  esac
+  case "$_lf" in
+    0|24|30|45|60|90|120)
+      setprop persist.fidebook.liquid_glass_fps "$_lf" 2>/dev/null || return 1
+      upsert_cfg_key LIQUID_GLASS_FPS "$_lf"
       ;;
   esac
   rm -f "$OOBE_DIR/fx.trigger" 2>/dev/null || return 1

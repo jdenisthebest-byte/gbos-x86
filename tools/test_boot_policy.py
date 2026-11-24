@@ -188,7 +188,7 @@ class BootPolicyTest(unittest.TestCase):
         self.apk = self.work / "Setup.apk"
         self.apk.write_bytes(b"fixture only; mock pm never reads APK internals\n")
         self.config = self.work / "fidebook.cfg"
-        self.config.write_text("OOBE_SETUP=1\nLIQUID_GLASS=1\nLIQUID_GLASS_LEVEL=2\nMOTION_BLUR=ui\n")
+        self.config.write_text("OOBE_SETUP=1\nLIQUID_GLASS=1\nLIQUID_GLASS_LEVEL=2\nLIQUID_GLASS_FPS=0\nMOTION_BLUR=ui\n")
         overlays = {name: True for name in GLASS + BRANDING}
         overlays["org.example.user.overlay"] = False
         packages = {
@@ -395,19 +395,22 @@ class BootPolicyTest(unittest.TestCase):
     def test_reboot_does_not_toggle_unchanged_overlays(self):
         self.run_policy("fidebook_sync_liquid_glass_rros; fidebook_sync_liquid_glass_rros")
         self.assertEqual(self.overlay_writes(), [])
-        self.fx("LIQUID_GLASS=0\nLIQUID_GLASS_LEVEL=3\nMOTION_BLUR=off\n")
+        self.fx("LIQUID_GLASS=0\nLIQUID_GLASS_LEVEL=3\nLIQUID_GLASS_FPS=30\nMOTION_BLUR=off\n")
         self.run_policy("apply_live_fx")
         self.assertEqual(len(self.overlay_writes()), 5)
         self.optimizer()
         self.optimizer()
         self.assertEqual(len(self.overlay_writes()), 5)
         self.assertEqual(self.state()["props"]["persist.fidebook.liquid_glass"], "0")
+        self.assertEqual(self.state()["props"]["persist.fidebook.liquid_glass_fps"], "30")
         self.assertIn("LIQUID_GLASS=0\n", self.config.read_text())
-        self.fx("LIQUID_GLASS=1\nMOTION_BLUR=ui\n")
+        self.assertIn("LIQUID_GLASS_FPS=30\n", self.config.read_text())
+        self.fx("LIQUID_GLASS=1\nLIQUID_GLASS_FPS=0\nMOTION_BLUR=ui\n")
         self.run_policy("apply_live_fx")
         self.optimizer()
         self.assertEqual(len(self.overlay_writes()), 10)
         self.assertEqual(self.state()["props"]["persist.fidebook.liquid_glass"], "1")
+        self.assertEqual(self.state()["props"]["persist.fidebook.liquid_glass_fps"], "0")
 
     def test_wallpaper_is_per_user_and_never_overwrites_existing_state(self):
         self.run_policy("fidebook_default_wallpaper")
@@ -558,7 +561,7 @@ class BootPolicyTest(unittest.TestCase):
         self.assertFalse((self.oobe / "fx.trigger").exists())
 
     def test_invalid_fx_fields_are_not_partially_accepted_or_executed(self):
-        self.fx("LIQUID_GLASS=1bad\nLIQUID_GLASS_LEVEL=3bad\nMOTION_BLUR=all; echo bad\n")
+        self.fx("LIQUID_GLASS=1bad\nLIQUID_GLASS_LEVEL=3bad\nLIQUID_GLASS_FPS=9bad\nMOTION_BLUR=all; echo bad\n")
         self.run_policy("apply_live_fx")
         self.assertEqual(self.state(), self.initial)
         self.assertEqual(self.overlay_writes(), [])

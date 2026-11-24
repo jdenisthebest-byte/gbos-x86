@@ -1365,6 +1365,57 @@ int main(int argc, char **argv) {
         for (uint32_t i = 0; i < GW * GH; i++) {
             if (gpx[i] != base_comp[i]) off_diff++;
         }
+        /* Re-enable before the stale-overlay probe: the toggle-off readback above
+         * already proved OFF is bit-exact. */
+        unsetenv("FIDEBOOK_LIQUID_GLASS");
+
+        /* A composition with no client target must drop the previous composition's
+         * overlays. The following no-overlay composition must then pass through
+         * bit-exactly instead of refracting stale launcher/systemui buffers. */
+        VK_CHECK(pfn_vkResetCommandBuffer(cb0, 0));
+        VK_CHECK(pfn_vkBeginCommandBuffer(cb0, &begin_info));
+        VK_CHECK(pfn_vkEndCommandBuffer(cb0));
+        VK_CHECK(pfn_vkResetFences(device, 1, &fence));
+        VK_CHECK(pfn_vkQueueSubmit(q0, 1, &g_sub, fence));
+        VK_CHECK(pfn_vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ULL));
+
+        memcpy(gpx, base_comp, gbytes);
+        VK_CHECK(pfn_vkResetCommandBuffer(cb0, 0));
+        VK_CHECK(pfn_vkBeginCommandBuffer(cb0, &begin_info));
+        pfn_vkCmdCopyBufferToImage(cb0, gstage, g_imgs[0], VK_IMAGE_LAYOUT_GENERAL, 1, &gbic);
+        VkImageMemoryBarrier stale_upb = {
+            VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+            VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, g_imgs[0], grange,
+        };
+        pfn_vkCmdPipelineBarrier(cb0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                 0, 0, NULL, 0, NULL, 1, &stale_upb);
+        pfn_vkCmdBeginRendering(cb0, &ri);
+        pfn_vkCmdEndRendering(cb0);
+        VK_CHECK(pfn_vkEndCommandBuffer(cb0));
+        VK_CHECK(pfn_vkResetFences(device, 1, &fence));
+        VK_CHECK(pfn_vkQueueSubmit(q0, 1, &g_sub, fence));
+        VK_CHECK(pfn_vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ULL));
+
+        VK_CHECK(pfn_vkResetCommandBuffer(cb0, 0));
+        VK_CHECK(pfn_vkBeginCommandBuffer(cb0, &begin_info));
+        pfn_vkCmdCopyImageToBuffer(cb0, g_imgs[0], VK_IMAGE_LAYOUT_GENERAL, gstage, 1, &gbic);
+        VK_CHECK(pfn_vkEndCommandBuffer(cb0));
+        VK_CHECK(pfn_vkResetFences(device, 1, &fence));
+        VK_CHECK(pfn_vkQueueSubmit(q0, 1, &g_sub, fence));
+        VK_CHECK(pfn_vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ULL));
+
+        int stale_diff = 0;
+        for (uint32_t i = 0; i < GW * GH; i++) {
+            if (gpx[i] != base_comp[i]) stale_diff++;
+        }
+        printf("LiquidGlassStale: no-overlay composition after an unbound frame differs in %d pixels\n", stale_diff);
+        if (stale_diff != 0) {
+            fprintf(stderr, "FAIL: Liquid Glass reused overlays from a previous composition\n");
+            return 1;
+        }
+
 
         printf("LiquidGlass: taskbar_px=%d appmenu_px=%d controlcenter_px=%d cc_inner_px=%d fg_sharp_err=%d outside_err=%d toggle_off_diff=%d\n",
                refr_taskbar, refr_appmenu, refr_cc, refr_cc_inner, fg_err, outside_err, off_diff);

@@ -348,6 +348,7 @@ fi
 cat > "$OOBE_T/oobe_dir/fx.cmd" <<'EOF'
 LIQUID_GLASS=0
 LIQUID_GLASS_LEVEL=3
+LIQUID_GLASS_FPS=30
 MOTION_BLUR=all
 EOF
 : > "$OOBE_T/oobe_dir/fx.trigger"
@@ -357,10 +358,12 @@ FAKE_OOBE="$OOBE_T" PATH="$OOBE_T/bin:$PATH" \
   FIDEBOOK_PERSIST_CFG="$OOBE_T/fidebook.cfg" \
   sh "$ROOT/usb/oobe_apply.sh" --fx
 if grep -q 'setprop persist.fidebook.liquid_glass 0' "$OOBE_T/cmds.log" \
+   && grep -q 'setprop persist.fidebook.liquid_glass_fps 30' "$OOBE_T/cmds.log" \
    && grep -q 'cmd overlay disable --user 10 org.fidebookos.glass.launcher' "$OOBE_T/cmds.log" \
    && grep -q 'cmd overlay disable --user 10 org.fidebookos.glass.systemui' "$OOBE_T/cmds.log" \
-   && grep -q '^LIQUID_GLASS=0$' "$OOBE_T/fidebook.cfg"; then
-  ok "Liquid Glass Settings toggle (--fx): disables refraction & RRO overlays live with zero reboot"
+   && grep -q '^LIQUID_GLASS=0$' "$OOBE_T/fidebook.cfg" \
+   && grep -q '^LIQUID_GLASS_FPS=30$' "$OOBE_T/fidebook.cfg"; then
+  ok "Liquid Glass Settings toggle (--fx): disables refraction & RRO overlays live with zero reboot; 30 fps cap persisted"
 else
   bad "Liquid Glass Settings toggle (--fx) failed"
 fi

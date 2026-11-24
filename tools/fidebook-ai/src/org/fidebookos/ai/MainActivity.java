@@ -10,6 +10,7 @@ import android.content.res.Configuration;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.ViewGroup;
+import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -36,6 +37,16 @@ public final class MainActivity extends Activity {
         "Translate the supplied text into the requested language. If omitted, ask which language.",
         "Explain the supplied material in plain language with an example when helpful.",
         "Extract action items from the supplied text. Include owners and deadlines only when stated."
+    };
+
+    private static final String[] PRESETS = {"Custom", "OpenAI", "OpenRouter", "Groq", "Mistral"};
+    private static final String[] PRESET_URLS = {
+        "", "https://api.openai.com/v1", "https://openrouter.ai/api/v1",
+        "https://api.groq.com/openai/v1", "https://api.mistral.ai/v1",
+    };
+    private static final String[] PRESET_MODELS = {
+        "", "gpt-4o-mini", "openai/gpt-4o-mini", "llama-3.3-70b-versatile",
+        "mistral-small-latest",
     };
 
     private final List<JSONObject> chat = new ArrayList<>();
@@ -189,11 +200,37 @@ public final class MainActivity extends Activity {
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(dp(22), dp(8), dp(22), 0);
+        TextView presetLabel = label("Provider preset", 14);
+        form.addView(presetLabel);
+        Spinner preset = new Spinner(this);
+        preset.setId(android.view.View.generateViewId());
+        presetLabel.setLabelFor(preset.getId());
+        ArrayAdapter<String> presetAdapter = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item, PRESETS);
+        presetAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        preset.setAdapter(presetAdapter);
+        form.addView(preset);
         EditText endpoint = field(form, "API base URL", preferences.getString("endpoint", ""),
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         endpoint.setHint("https://provider.example/v1");
         EditText model = field(form, "Model ID", preferences.getString("model", ""), InputType.TYPE_CLASS_TEXT);
         model.setHint("provider/model-name");
+        for (int i = 1; i < PRESET_URLS.length; i++) {
+            if (PRESET_URLS[i].equals(preferences.getString("endpoint", ""))) preset.setSelection(i);
+        }
+        preset.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, android.view.View view, int position, long id) {
+                if (position <= 0) return;
+                String current = endpoint.getText().toString().trim();
+                boolean isPreset = false;
+                for (int i = 1; i < PRESET_URLS.length; i++) {
+                    if (PRESET_URLS[i].equals(current)) isPreset = true;
+                }
+                if (current.isEmpty() || isPreset) endpoint.setText(PRESET_URLS[position]);
+                model.setText(PRESET_MODELS[position]);
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
         EditText key = field(form, "API key", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         key.setHint(preferences.contains("token") || hasSessionKey(preferences.getString("endpoint", "")) ? "A key is already set" : "Required");
         TextView testStatus = label("Saving sends one tiny test message to the provider.", 14);

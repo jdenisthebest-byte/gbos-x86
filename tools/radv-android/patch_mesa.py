@@ -370,24 +370,6 @@ DSC_IMPL_NEW = '''#if DETECT_OS_ANDROID
 
 DSC_OLD = '''   radv_update_descriptor_sets_impl(device, NULL, VK_NULL_HANDLE, descriptorWriteCount, pDescriptorWrites,
                                     descriptorCopyCount, pDescriptorCopies);'''
-DSC_PREV = '''#if DETECT_OS_ANDROID
-   extern void fidebook_glass_note_sampled_image(struct radv_device *device, struct radv_image *image);
-   for (uint32_t fb_i = 0; fb_i < descriptorWriteCount; fb_i++) {
-      const VkWriteDescriptorSet *fb_w = &pDescriptorWrites[fb_i];
-      if ((fb_w->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
-           fb_w->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) && fb_w->pImageInfo) {
-         for (uint32_t fb_j = 0; fb_j < fb_w->descriptorCount; fb_j++) {
-            if (fb_w->pImageInfo[fb_j].imageView != VK_NULL_HANDLE) {
-               VK_FROM_HANDLE(radv_image_view, fb_iv, fb_w->pImageInfo[fb_j].imageView);
-               if (fb_iv && fb_iv->image && fb_iv->image->fidebook_tag)
-                  fidebook_glass_note_sampled_image(device, fb_iv->image);
-            }
-         }
-      }
-   }
-#endif
-   radv_update_descriptor_sets_impl(device, NULL, VK_NULL_HANDLE, descriptorWriteCount, pDescriptorWrites,
-                                    descriptorCopyCount, pDescriptorCopies);'''
 DSC_NEW = '''   radv_update_descriptor_sets_impl(device, NULL, VK_NULL_HANDLE, descriptorWriteCount, pDescriptorWrites,
                                     descriptorCopyCount, pDescriptorCopies);'''
 
@@ -577,7 +559,7 @@ patch_once(CBC_P, CBC_BEGIN_RENDER_OLD, CBC_BEGIN_RENDER_NEW, CBC_BEGIN_RENDER_P
 patch_once(CBC_P, CBC_BIND_DS_OLD, CBC_BIND_DS_NEW)
 patch_once(CBC_P, CBC_HWUI_RELEASE_OLD, CBC_HWUI_RELEASE_NEW)
 patch_once(DSH_P, DSH_OLD, DSH_NEW)
-patch_once(DSC_P, DSC_OLD, DSC_NEW, DSC_PREV)
+patch_once(DSC_P, DSC_OLD, DSC_NEW)
 patch_once(DSC_P, DSC_IMPL_OLD, DSC_IMPL_NEW)
 patch_once(TMZ_P, TMZ_OLD, TMZ_NEW, TMZ_PREVIOUS)
 patch_once(TMZ_P, GFX_QCOUNT_OLD, GFX_QCOUNT_NEW)

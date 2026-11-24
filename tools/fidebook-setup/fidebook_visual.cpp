@@ -29,6 +29,9 @@ enum VisualAction : int {
     VACT_MBLUR_UI = 30,
     VACT_MBLUR_ALL = 31,
     VACT_MBLUR_OFF = 32,
+    VACT_FPS_FULL = 40,
+    VACT_FPS_45 = 41,
+    VACT_FPS_30 = 42,
 };
 
 struct M3Palette {
@@ -120,6 +123,7 @@ public:
     bool darkMode = true;
     bool liquidGlass = true;
     int glassLevel = 2;          // 1 = Subtle, 2 = Balanced, 3 = Expressive
+    int glassFps = 0;            // 0 = full rate, 45 / 30 = battery cap
     std::string motionBlur = "ui"; // "ui" | "all" | "off"
 
     int dp(float v) const {
@@ -161,6 +165,11 @@ public:
         if (mb == "all" || mb == "1" || mb == "true") motionBlur = "all";
         else if (mb == "off" || mb == "0" || mb == "false") motionBlur = "off";
         else motionBlur = "ui";
+
+        std::string fps = getSysProp(env, "persist.fidebook.liquid_glass_fps", "0");
+        if (fps == "30") glassFps = 30;
+        else if (fps == "45") glassFps = 45;
+        else glassFps = 0;
     }
 
     void writeLiveFxCommand() {
@@ -169,6 +178,7 @@ public:
         if (FILE* f = fopen(cmdPath, "w")) {
             fprintf(f, "LIQUID_GLASS=%d\n", liquidGlass ? 1 : 0);
             fprintf(f, "LIQUID_GLASS_LEVEL=%d\n", glassLevel);
+            fprintf(f, "LIQUID_GLASS_FPS=%d\n", glassFps);
             fprintf(f, "MOTION_BLUR=%s\n", motionBlur.c_str());
             fclose(f);
             chmod(cmdPath, 0666);
@@ -413,7 +423,7 @@ public:
                 14.0f, liquidGlass ? p.successFg : p.onSurface, true),
                 makeLP(env, -1, -2));
         addView(env, banner, makeText(env,
-                "GPU Snell's-law meniscus refraction (IOR 1.52), 3-channel RGB prismatic dispersion, and Fresnel crystal rim sheen — toggled live with zero reboot.",
+                "GPU Snell's-law meniscus refraction (IOR 1.54), 3-channel RGB prismatic dispersion, and Fresnel crystal rim sheen — toggled live with zero reboot.",
                 12.5f, p.onSurfaceVariant, false, 1.35f),
                 makeLP(env, -1, -2, 0.0f, 0, dp(4), 0, 0));
         addView(env, content, banner, makeLP(env, -1, -2, 0.0f, 0, 0, 0, dp(18)));
@@ -439,9 +449,9 @@ public:
                 makeLP(env, -1, -2, 0.0f, 0, 0, 0, dp(8)));
         jobject lvlRow = makeLinear(env, false);
         struct LvlOpt { int lv; const char* lbl; int act; } lvls[3] = {
-            {1, "Subtle (18px)", VACT_LEVEL_1},
-            {2, "Balanced (30px)", VACT_LEVEL_2},
-            {3, "Expressive (44px)", VACT_LEVEL_3},
+            {1, "Subtle (34px)", VACT_LEVEL_1},
+            {2, "Balanced (54px)", VACT_LEVEL_2},
+            {3, "Expressive (76px)", VACT_LEVEL_3},
         };
         for (int i = 0; i < 3; ++i) {
             bool sel = (glassLevel == lvls[i].lv);
@@ -456,6 +466,34 @@ public:
             addView(env, lvlRow, chip, makeLP(env, 0, -2, 1.0f, i == 0 ? 0 : dp(5), 0, i == 2 ? 0 : dp(5), 0));
         }
         addView(env, content, lvlRow, makeLP(env, -1, -2, 0.0f, 0, 0, 0, dp(18)));
+        // Section 3: Optical update rate (battery / low-end GPUs)
+        addView(env, content, makeText(env, "Glass Update Rate", 13.5f, p.onSurfaceVariant, true),
+                makeLP(env, -1, -2, 0.0f, 0, 0, 0, dp(8)));
+        addView(env, content, makeText(env,
+                "Lower rates keep the taskbar translucent but redraw the refraction less often, saving GPU time and battery.",
+                12.0f, p.onSurfaceVariant, false, 1.3f),
+                makeLP(env, -1, -2, 0.0f, 0, 0, 0, dp(8)));
+        jobject fpsRow = makeLinear(env, false);
+        struct FpsOpt { int fps; const char* lbl; int act; } fpses[3] = {
+            {0, "Full (60 fps)", VACT_FPS_FULL},
+            {45, "Balanced (45)", VACT_FPS_45},
+            {30, "Battery (30)", VACT_FPS_30},
+        };
+        for (int i = 0; i < 3; ++i) {
+            bool sel = (glassFps == fpses[i].fps);
+            jobject chip = makeLinear(env, false);
+            env->CallVoidMethod(chip, setGrav, 17);
+            setPadding(env, chip, dp(12), dp(12), dp(12), dp(12));
+            setViewBg(env, chip, makeRippleSurface(env, sel ? p.surfaceCardSelected : p.surfaceCard,
+                      16.0f, p.rippleOnSurface, sel ? dp(2) : dp(1), sel ? p.primary : p.outlineVariant));
+            attachAction(env, chip, fpses[i].act);
+            addView(env, chip, makeText(env, fpses[i].lbl, 13.0f, sel ? p.primary : p.onSurface, true, 1.0f),
+                    makeLP(env, -2, -2));
+            addView(env, fpsRow, chip, makeLP(env, 0, -2, 1.0f, i == 0 ? 0 : dp(5), 0, i == 2 ? 0 : dp(5), 0));
+        }
+        addView(env, content, fpsRow, makeLP(env, -1, -2, 0.0f, 0, 0, 0, dp(18)));
+
+
 
         // Section 3: GPU Scroll Motion Blur
         addView(env, content, makeText(env, "Hardware GPU Scroll Motion Blur", 13.5f, p.onSurfaceVariant, true),
@@ -511,6 +549,9 @@ public:
             case VACT_MBLUR_UI:  motionBlur = "ui";   break;
             case VACT_MBLUR_ALL: motionBlur = "all";  break;
             case VACT_MBLUR_OFF: motionBlur = "off";  break;
+            case VACT_FPS_FULL:  glassFps = 0;  liquidGlass = true; break;
+            case VACT_FPS_45:    glassFps = 45; liquidGlass = true; break;
+            case VACT_FPS_30:    glassFps = 30; liquidGlass = true; break;
             default: return;
         }
         writeLiveFxCommand();

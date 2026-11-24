@@ -56,8 +56,8 @@ bool sample_clean_backdrop(ivec2 raw_c, out vec3 rgb) {
         return true;
     }
     // Only an explicitly validated, pixel-aligned scene permits opaque-carrier
-    // replacement. Current Android integration must leave bg_valid = 0: a raw
-    // AHB guessed from an app producer is NOT proof of a full composed scene.
+    // replacement. The driver sets bg_valid only for a current-frame,
+    // panel-sized, non-protected backdrop sampled by this composition.
     if (pc.bg_valid != 0 && is_taskbar_carrier(ov)) {
         vec3 live = imageLoad(u_bg, c).rgb;
         rgb = (pc.bg_swizzle != 0) ? live.bgr : live;
