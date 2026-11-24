@@ -848,44 +848,121 @@ def build_value_rro(out_apk, pkg_name, target_pkg, label, type_defs, is_static,
     sign_apk_v1_and_v2(zip_files, out_apk, key_pem, cert_der, cert_pem)
 
 
+def build_launcher_glass_overlay(cfg_default, cfg_night, key_pem, c_der_bytes, cert_pem):
+    build_value_rro(
+        OVERLAY_DIR / "FideBookGlassLauncherOverlay.apk",
+        "org.fidebookos.glass.launcher",
+        "com.google.android.apps.nexuslauncher",
+        "FideBookOS 1.25 Liquid Glass (Taskbar & App Menu)",
+        [
+            (
+                "bool",
+                ["reduce_workspace_blur_usage"],
+                0,
+                [(cfg_default, {"reduce_workspace_blur_usage": val_bool(False)})],
+            ),
+            (
+                "color",
+                [
+                    "taskbar_background",
+                    "taskbar_background_dark",
+                "transient_taskbar_background",
+                    "taskbar_stroke",
+                    "blur_shade_panel_bg",
+                    "blur_shade_panel_fallback",
+                    "blur_shade_panel_fg",
+                ],
+                CONFIG_UI_MODE | CONFIG_VERSION,
+                [
+                    (
+                        cfg_default,
+                        {
+                            "taskbar_background": val_color(0x34EBF3FF),
+                        "transient_taskbar_background": val_color(0x34EBF3FF),
+                            "taskbar_background_dark": val_color(0x36111927),
+                            "taskbar_stroke": val_color(0x96FFFFFF),
+                            "blur_shade_panel_bg": val_color(0x22EBF3FF),
+                            "blur_shade_panel_fallback": val_color(0x22EBF3FF),
+                            "blur_shade_panel_fg": val_color(0x28FFFFFF),
+                        },
+                    ),
+                    (
+                        cfg_night,
+                        {
+                            "taskbar_background": val_color(0x36111927),
+                        "transient_taskbar_background": val_color(0x36111927),
+                            "taskbar_background_dark": val_color(0x36111927),
+                            "taskbar_stroke": val_color(0x78DCE8FF),
+                            "blur_shade_panel_bg": val_color(0x26111927),
+                            "blur_shade_panel_fallback": val_color(0x26111927),
+                            "blur_shade_panel_fg": val_color(0x22DCE8FF),
+                        },
+                    ),
+                ],
+            ),
+            (
+                "dimen",
+                ["persistent_taskbar_corner_radius", "transient_taskbar_stroke_width"],
+                0,
+                [
+                    (
+                        cfg_default,
+                        {
+                            "persistent_taskbar_corner_radius": val_dp(22.0),
+                            "transient_taskbar_stroke_width": val_dp(1.5),
+                        },
+                    )
+                ],
+            ),
+        ],
+        False,
+        key_pem,
+        c_der_bytes,
+        cert_pem,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--force", action="store_true", help="rerender the boot animation")
     parser.add_argument("--logo-only", action="store_true", help="refresh logo assets without rebuilding the wallpaper or glass overlays")
+    parser.add_argument("--launcher-glass-only", action="store_true",
+                        help="refresh only the Launcher glass overlay")
     args = parser.parse_args()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     OVERLAY_DIR.mkdir(parents=True, exist_ok=True)
 
-    print("1. Preparing the Fident window mark...")
-    logo_rgba = load_fident_logo()
-    logo_rgba.save(OUT_DIR / "fidebookos-logo-alpha.png")
-    dark_logo = Image.new("RGB", (512, 512), (7, 9, 15))
-    dark_logo.paste(logo_rgba, (0, 0), logo_rgba)
-    dark_logo.save(OUT_DIR / "fidebookos-logo.png")
+    if not args.launcher_glass_only:
+        print("1. Preparing the Fident window mark...")
+        logo_rgba = load_fident_logo()
+        logo_rgba.save(OUT_DIR / "fidebookos-logo-alpha.png")
+        dark_logo = Image.new("RGB", (512, 512), (7, 9, 15))
+        dark_logo.paste(logo_rgba, (0, 0), logo_rgba)
+        dark_logo.save(OUT_DIR / "fidebookos-logo.png")
 
-    print("2. Exporting 72x72 C RGBA header for fidebook-gui graphical installer...")
-    write_c_logo_header(logo_rgba, REPO / "tools" / "fidebook_logo_rgba.h")
+        print("2. Exporting 72x72 C RGBA header for fidebook-gui graphical installer...")
+        write_c_logo_header(logo_rgba, REPO / "tools" / "fidebook_logo_rgba.h")
 
-    if not args.logo_only:
-        print("3. Preparing 1920x1080 FideBookOS Google-gradient silk wallpaper...")
-        wall_src = None
-        for wp in SRC_WALL_CANDIDATES:
-            if wp.exists():
-                wall_src = Image.open(wp).convert("RGB")
-                break
-        if wall_src is None:
-            wall_src = Image.new("RGB", (1920, 1080), (7, 9, 15))
-        wall_1080 = wall_src.resize((1920, 1080), Image.Resampling.LANCZOS)
-        wall_1080.save(OUT_DIR / "wallpaper.jpg", format="JPEG", quality=94, subsampling=0)
+        if not args.logo_only:
+            print("3. Preparing 1920x1080 FideBookOS Google-gradient silk wallpaper...")
+            wall_src = None
+            for wp in SRC_WALL_CANDIDATES:
+                if wp.exists():
+                    wall_src = Image.open(wp).convert("RGB")
+                    break
+            if wall_src is None:
+                wall_src = Image.new("RGB", (1920, 1080), (7, 9, 15))
+            wall_1080 = wall_src.resize((1920, 1080), Image.Resampling.LANCZOS)
+            wall_1080.save(OUT_DIR / "wallpaper.jpg", format="JPEG", quality=94, subsampling=0)
 
-    boot_zip = OUT_DIR / "bootanimation.zip"
-    if args.force or args.logo_only or not boot_zip.exists() or boot_zip.stat().st_size < 100000:
-        print("4. Rendering 60 FPS motion-blur bootanimation.zip (1920x1080)...")
-        build_bootanimation(logo_rgba, boot_zip)
-    else:
-        print("4. Keeping existing 60 FPS motion-blur bootanimation.zip...")
+        boot_zip = OUT_DIR / "bootanimation.zip"
+        if args.force or args.logo_only or not boot_zip.exists() or boot_zip.stat().st_size < 100000:
+            print("4. Rendering 60 FPS motion-blur bootanimation.zip (1920x1080)...")
+            build_bootanimation(logo_rgba, boot_zip)
+        else:
+            print("4. Keeping existing 60 FPS motion-blur bootanimation.zip...")
 
-    print("5. Building and signing Android resource overlays...")
+        print("5. Building and signing Android resource overlays...")
     cfg_default = make_res_config()
     cfg_night = make_res_config(sdk=8, ui_mode=0x20)
 
@@ -909,6 +986,9 @@ def main():
             check=True,
         )
         c_der_bytes = cert_der.read_bytes()
+        if args.launcher_glass_only:
+            build_launcher_glass_overlay(cfg_default, cfg_night, key_pem, c_der_bytes, cert_pem)
+            return
 
         # 5a. Static Taskbar & Launcher "F" Emblem Overlay (<vector> anydpi-v24 + multi-DPI + white multiply tint)
         build_multi_dpi_icon_rro(
@@ -1026,75 +1106,7 @@ def main():
             cert_pem,
         )
 
-        # 5d. Mutable Liquid Glass Launcher Overlay (Taskbar signature RGB carrier + App Menu glass carrier)
-        build_value_rro(
-            OVERLAY_DIR / "FideBookGlassLauncherOverlay.apk",
-            "org.fidebookos.glass.launcher",
-            "com.google.android.apps.nexuslauncher",
-            "FideBookOS 1.25 Liquid Glass (Taskbar & App Menu)",
-            [
-                (
-                    "bool",
-                    ["reduce_workspace_blur_usage"],
-                    0,
-                    [(cfg_default, {"reduce_workspace_blur_usage": val_bool(False)})],
-                ),
-                (
-                    "color",
-                    [
-                        "taskbar_background",
-                        "taskbar_background_dark",
-                        "taskbar_stroke",
-                        "blur_shade_panel_bg",
-                        "blur_shade_panel_fallback",
-                        "blur_shade_panel_fg",
-                    ],
-                    CONFIG_UI_MODE | CONFIG_VERSION,
-                    [
-                        (
-                            cfg_default,
-                            {
-                                "taskbar_background": val_color(0x34EBF3FF),
-                                "taskbar_background_dark": val_color(0x36111927),
-                                "taskbar_stroke": val_color(0x96FFFFFF),
-                                "blur_shade_panel_bg": val_color(0x22EBF3FF),
-                                "blur_shade_panel_fallback": val_color(0x22EBF3FF),
-                                "blur_shade_panel_fg": val_color(0x28FFFFFF),
-                            },
-                        ),
-                        (
-                            cfg_night,
-                            {
-                                "taskbar_background": val_color(0x36111927),
-                                "taskbar_background_dark": val_color(0x36111927),
-                                "taskbar_stroke": val_color(0x78DCE8FF),
-                                "blur_shade_panel_bg": val_color(0x26111927),
-                                "blur_shade_panel_fallback": val_color(0x26111927),
-                                "blur_shade_panel_fg": val_color(0x22DCE8FF),
-                            },
-                        ),
-                    ],
-                ),
-                (
-                    "dimen",
-                    ["persistent_taskbar_corner_radius", "transient_taskbar_stroke_width"],
-                    0,
-                    [
-                        (
-                            cfg_default,
-                            {
-                                "persistent_taskbar_corner_radius": val_dp(22.0),
-                                "transient_taskbar_stroke_width": val_dp(1.5),
-                            },
-                        )
-                    ],
-                ),
-            ],
-            False,
-            key_pem,
-            c_der_bytes,
-            cert_pem,
-        )
+        build_launcher_glass_overlay(cfg_default, cfg_night, key_pem, c_der_bytes, cert_pem)
 
         # 5e. Mutable Liquid Glass SystemUI Overlay (Optical 2dp micro-polish instead of heavy 32dp blur)
         build_value_rro(

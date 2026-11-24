@@ -971,6 +971,13 @@ radv_QueueSubmit2(VkQueue _queue, uint32_t submitCount, const VkSubmitInfo2 *pSu
    VK_FROM_HANDLE(radv_queue, queue, _queue);
    struct radv_device *device = radv_queue_device(queue);
 
+   if (submitCount > 0 && pSubmits && queue->state.qf == RADV_QUEUE_GENERAL &&
+       pSubmits[0].commandBufferInfoCount == 1) {
+      VK_FROM_HANDLE(radv_cmd_buffer, cb, pSubmits[0].pCommandBufferInfos[0].commandBuffer);
+      if (cb && cb->fidebook_hwui_target)
+         return fidebook_submit_hwui_dock(queue, submitCount, pSubmits, _fence);
+   }
+
    if (submitCount == 0 || !pSubmits || queue->state.qf != RADV_QUEUE_GENERAL ||
        fidebook_get_proc_info(NULL) != 2 || !device->fidebook_glass) {
       return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);

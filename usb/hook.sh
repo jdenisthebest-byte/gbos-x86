@@ -432,9 +432,9 @@ if [ -d "$G/branding/overlays" ] && [ -d /new/product/overlay ]; then
   fi
 fi
 
-# Inject FideBookVisualSettings.apk into /system/app so Android Settings (TileUtils IA_SETTINGS)
-# surfaces "Liquid Glass & Motion" natively in Settings -> Display & touch and Settings Homepage
-if [ -f "$G/branding/app/FideBookVisualSettings.apk" ] && [ -d /new/system/app ]; then
+# Preinstall the visual settings tile and the standalone AI text tools.
+if [ -d /new/system/app ] && { [ -f "$G/branding/app/FideBookVisualSettings.apk" ] ||
+                               [ -f "$G/branding/app/FideBookAI.apk" ]; }; then
   mkdir -p /tmp/sysapp
   if mount --bind /new/system/app /tmp/sysapp \
      && { mount -t tmpfs -o mode=0755,context=u:object_r:system_file:s0 tmpfs /new/system/app 2>/dev/null \
@@ -448,11 +448,14 @@ if [ -f "$G/branding/app/FideBookVisualSettings.apk" ] && [ -d /new/system/app ]
         touch "/new/system/app/$_san" && mount --bind "$_sa" "/new/system/app/$_san"
       fi
     done
-    mkdir -p -m 0755 /new/system/app/FideBookVisualSettings
-    if cp "$G/branding/app/FideBookVisualSettings.apk" /new/system/app/FideBookVisualSettings/FideBookVisualSettings.apk \
-       && chmod 0644 /new/system/app/FideBookVisualSettings/FideBookVisualSettings.apk; then
-      log "hook: FideBookVisualSettings.apk active in /system/app (Liquid Glass & Motion Settings entry)"
-    fi
+    for _fbapp in FideBookVisualSettings FideBookAI; do
+      [ -f "$G/branding/app/$_fbapp.apk" ] || continue
+      _fbdir=/new/system/app/$_fbapp
+      if mkdir -p -m 0755 "$_fbdir" && cp "$G/branding/app/$_fbapp.apk" "$_fbdir/$_fbapp.apk" \
+         && chmod 0644 "$_fbdir/$_fbapp.apk"; then
+        log "hook: $_fbapp.apk active in /system/app"
+      fi
+    done
   else
     log "hook: /system/app tmpfs mount FAILED"
   fi
