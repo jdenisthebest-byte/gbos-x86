@@ -26,7 +26,7 @@ integration must use **exactly 32 bytes** for both pipeline ranges and uploads:
 The motion-blur estimator uses an eight-byte `ivec2 dims` block. The producer
 apply pass adds two 32-bit fields at offsets 8 and 12 for motion blur and the
 taskbar region. In Launcher frames it converts the FideBook taskbar tint to
-premultiplied alpha 54/255 before composition. Short taskbar surfaces use the
+premultiplied alpha 72/255 before composition. Short taskbar surfaces use the
 whole buffer. Full-height surfaces use the bottom 20%, capped at 148 pixels.
 The alpha correction is controlled by the live Liquid Glass toggle and runs
 independently of the Motion Blur setting.
@@ -51,14 +51,15 @@ space and channel order; these shaders do not discover Android layer transforms.
   All supplied overlays must actually match the real `u_comp` composition.
   Transmission below 0.42 is conservatively treated as non-invertible.
 - With `bg_valid = 0`, binding 6 can hold a safe dummy and the shader ignores it.
-- `bg_valid = 1` lets recognized opaque taskbar carriers sample binding 6.
-  The Android driver considers only eligible, near-panel-sized images bound
-  by command buffers submitted for the current client target. This assumes
-  the selected backdrop fills the panel; window transforms are unavailable
-  at this driver hook. Unknown opaque pixels and
-  foreground icons always pass through. An unavailable optical/blur texel
-  invalidates the pixel's effect; there are no neighbour searches, guessed
-  opaque-neighbour backdrops, fallback samples of the glass output, or history.
+- `bg_valid = 1` lets every glass region sample binding 6. The Android driver
+  supplies it only from an eligible, near-panel-sized image bound by command
+  buffers submitted for the current client target, so opaque icons/tiles inside
+  a carrier cannot punch refraction holes. This assumes the selected backdrop
+  fills the panel; window transforms are unavailable at this driver hook.
+  Without a backdrop the composition is inverted, and unknown/opaque pixels
+  pass through. Unknown opaque pixels and foreground icons always pass through
+  the final composite; an unavailable optical/blur texel without a backdrop
+  invalidates the pixel's effect.
 - Transparent holes, pixels outside the rounded SDF, opaque foreground and
   opaque taskbars without a validated scene preserve the original composition.
   Output alpha is always preserved. Do not alias output to any input.

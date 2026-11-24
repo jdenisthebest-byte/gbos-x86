@@ -43,24 +43,22 @@ vec4 eval_overlay_stack(ivec2 c) {
     return vec4(rgb, a);
 }
 
-// Failure is explicit: there is no neighbour search, raw-app-AHB fallback or
-// recursive sample of the glass output. u_comp must be the real pre-glass scene
-// composed with exactly the premultiplied overlays in eval_overlay_stack().
-bool sample_clean_backdrop(ivec2 raw_c, out vec3 rgb) {
+// Failure is explicit only when no validated scene exists. A validated bg image
+// (current-frame, panel-sized, non-protected) serves every glass region, so an
+// opaque icon inside the carrier never creates a refraction hole. Without bg,
+// recover the scene only with inverse premultiplied SRC_OVER.
+bool sample_clean_backdrop(ivec2 raw_c, bool use_bg, out vec3 rgb) {
     ivec2 c = clamp(raw_c, ivec2(0), pc.dims - ivec2(1));
+    if (use_bg) {
+        vec3 live = imageLoad(u_bg, c).rgb;
+        rgb = (pc.bg_swizzle != 0) ? live.bgr : live;
+        return true;
+    }
     vec4 ov = eval_overlay_stack(c);
     float trans = 1.0 - ov.a;
     if (trans >= 0.42) {
         rgb = clamp((imageLoad(u_comp, c).rgb - ov.rgb) / trans,
                     vec3(0.0), vec3(1.0));
-        return true;
-    }
-    // Only an explicitly validated, pixel-aligned scene permits opaque-carrier
-    // replacement. The driver sets bg_valid only for a current-frame,
-    // panel-sized, non-protected backdrop sampled by this composition.
-    if (pc.bg_valid != 0 && is_taskbar_carrier(ov)) {
-        vec3 live = imageLoad(u_bg, c).rgb;
-        rgb = (pc.bg_swizzle != 0) ? live.bgr : live;
         return true;
     }
     rgb = vec3(0.0);
@@ -71,7 +69,7 @@ bool sample_clean_backdrop(ivec2 raw_c, out vec3 rgb) {
 // so subtract 0.5 BEFORE floor/fract; otherwise every sample shifts half a pixel.
 // An unavailable nonzero-weight texel invalidates the footprint; do not invent
 // the hidden content by averaging other pixels around an opaque icon/carrier.
-bool sample_optical_backdrop(vec2 pos, out vec3 rgb) {
+bool sample_optical_backdrop(vec2 pos, bool use_bg, out vec3 rgb) {
     vec2 texel = pos - vec2(0.5);
     vec2 fl = floor(texel);
     vec2 fr = texel - fl;
@@ -83,7 +81,7 @@ bool sample_optical_backdrop(vec2 pos, out vec3 rgb) {
                       ((y == 0) ? 1.0 - fr.y : fr.y);
             if (w == 0.0) continue;
             vec3 tap;
-            if (!sample_clean_backdrop(base + ivec2(x, y), tap)) return false;
+            if (!sample_clean_backdrop(base + ivec2(x, y), use_bg, tap)) return false;
             rgb += tap * w;
         }
     }
@@ -93,12 +91,12 @@ bool sample_optical_backdrop(vec2 pos, out vec3 rgb) {
 // A five-tap cross blur with most of the weight on the dispersed centre.
 // At most seven bilinear lookups, independent of radius, and no probes.
 // blur_px = 0 retains sharp refraction; positive values clamp to 24 scene pixels.
-bool sample_refracted_backdrop(vec2 pos, vec2 disp, out vec3 rgb) {
+bool sample_refracted_backdrop(vec2 pos, vec2 disp, bool use_bg, out vec3 rgb) {
     vec3 red, green, blue;
     float dispersion = (pc.level == 1) ? 0.04 : ((pc.level == 3) ? 0.15 : 0.09);
-    if (!sample_optical_backdrop(pos + disp * (1.0 - dispersion), red)) return false;
-    if (!sample_optical_backdrop(pos + disp, green)) return false;
-    if (!sample_optical_backdrop(pos + disp * (1.0 + dispersion), blue)) return false;
+    if (!sample_optical_backdrop(pos + disp * (1.0 - dispersion), use_bg, red)) return false;
+    if (!sample_optical_backdrop(pos + disp, use_bg, green)) return false;
+    if (!sample_optical_backdrop(pos + disp * (1.0 + dispersion), use_bg, blue)) return false;
     rgb = vec3(red.r, green.g, blue.b);
     float radius = float(clamp(pc.blur_px, 0, 24));
     if (radius == 0.0) return true;
@@ -108,7 +106,7 @@ bool sample_refracted_backdrop(vec2 pos, vec2 disp, out vec3 rgb) {
     vec3 acc = rgb * 0.72;
     for (int i = 0; i < 4; i++) {
         vec3 tap;
-        if (!sample_optical_backdrop(pos + disp + DIRS[i] * radius, tap)) return false;
+        if (!sample_optical_backdrop(pos + disp + DIRS[i] * radius, use_bg, tap)) return false;
         acc += tap * 0.07;
     }
     rgb = acc;
@@ -168,11 +166,12 @@ void main() {
 
     vec4 ov_here = eval_overlay_stack(p);
     bool opaque_carrier = hit_kind < 1.5 && is_taskbar_carrier(ov_here);
-    // No effect in transparent gaps or under foreground icons/text. In
-    // particular, an opaque taskbar with no validated scene MUST pass through,
-    // even if a displaced sample happens to land outside its opaque region.
+    bool use_bg = pc.bg_valid != 0;
+    // No effect in transparent gaps. Without a validated scene, opaque carriers
+    // and non-invertible stacks must pass through. With a scene, every region
+    // refracts continuously — opaque icons no longer punch holes.
     if (ov_here.a < 0.085 ||
-        (opaque_carrier ? pc.bg_valid == 0 : 1.0 - ov_here.a < 0.42)) {
+        (!use_bg && (opaque_carrier || 1.0 - ov_here.a < 0.42))) {
         imageStore(u_out, p, orig_comp);
         return;
     }
@@ -217,7 +216,7 @@ void main() {
     vec3 refr = refract(vec3(0.0, 0.0, -1.0), normal, 1.0 / 1.54);
     vec2 disp = refr.xy * lens_depth;
     vec3 refr_rgb;
-    if (!sample_refracted_backdrop(pf, disp, refr_rgb)) {
+    if (!sample_refracted_backdrop(pf, disp, use_bg, refr_rgb)) {
         imageStore(u_out, p, orig_comp);
         return;
     }

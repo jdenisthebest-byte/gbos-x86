@@ -868,14 +868,14 @@ int main(int argc, char **argv) {
             VK_CHECK(pfn_vkQueueSubmit(q0, 1, &present, VK_NULL_HANDLE));
             VK_CHECK(pfn_vkDeviceWaitIdle(device));
             if (px[8] != clear || px[48] != icon ||
-                px[80] != (enabled ? 0x36080504u : dark) ||
-                px[MW - 8] != (enabled ? 0x36363332u : light)) {
+                px[80] != (enabled ? 0x480B0705u : dark) ||
+                px[MW - 8] != (enabled ? 0x48484542u : light)) {
                 fprintf(stderr, "FAIL: taskbar alpha or icon changed incorrectly (glass=%d mode=%d waits=%u, dark=%08x, light=%08x)\n",
                         enabled, mode, waits, px[80], px[MW - 8]);
                 return 1;
             }
         }
-        puts("TaskbarAlpha: both swapchain and direct HWUI releases yield alpha 54/255, preserves icons and OFF restores opacity");
+        puts("TaskbarAlpha: both swapchain and direct HWUI releases yield alpha 72/255, preserves icons and OFF restores opacity");
         unsetenv("FIDEBOOK_LIQUID_GLASS");
         pfn_vkDestroySemaphore(device, render_sem, NULL);
         pfn_vkDestroyImage(device, simg, NULL);

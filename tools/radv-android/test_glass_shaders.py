@@ -115,14 +115,14 @@ def carrier(value):
 def clean_sample(frame, x, y):
     x = int(clamp(x, 0, frame.width - 1))
     y = int(clamp(y, 0, frame.height - 1))
+    if frame.bg_valid:
+        rgb = pixel(frame.bg, frame.width, x, y)[:3]
+        return rgb[::-1] if frame.bg_swizzle else rgb
     ov = overlay_at(frame, x, y)
     trans = 1.0 - ov[3]
     if trans >= 0.42:
         comp = pixel(frame.comp, frame.width, x, y)
         return tuple(clamp((comp[i] - ov[i]) / trans) for i in range(3))
-    if frame.bg_valid and carrier(ov):
-        rgb = pixel(frame.bg, frame.width, x, y)[:3]
-        return rgb[::-1] if frame.bg_swizzle else rgb
     return None
 
 
@@ -175,7 +175,7 @@ def reference(frame, boxes, x, y, wrong_half_pixel=False, achromatic=False):
     distance, rel, half, radius, bevel, kind = hit
     ov = overlay_at(frame, x, y)
     opaque_carrier = kind < 1.5 and carrier(ov)
-    if ov[3] < 0.085 or (not frame.bg_valid if opaque_carrier else 1.0 - ov[3] < 0.42):
+    if ov[3] < 0.085 or (not frame.bg_valid and (opaque_carrier or 1.0 - ov[3] < 0.42)):
         return original
     dx = sdf((rel[0] + 1, rel[1]), half, radius) - sdf((rel[0] - 1, rel[1]), half, radius)
     dy = sdf((rel[0], rel[1] + 1), half, radius) - sdf((rel[0], rel[1] - 1), half, radius)
@@ -444,10 +444,14 @@ class Suite:
         frames = [Frame(width, height, comp, layers, base, bg_valid=valid, blur_px=blur, boxes=boxes)
                   for valid, blur in ((0, 0), (0, 8), (1, 8))]
         outputs, _ = self.dispatch('noninvertible-footprint', frames)
-        assert all(out == comp for out in outputs), 'unavailable footprint used probes, u_bg fallback, or recursive comp'
-        for frame in frames:
+        assert outputs[0] == outputs[1] == comp, 'unavailable footprint used probes or recursive comp'
+        assert outputs[2] != comp, 'validated backdrop did not replace the non-invertible footprint'
+        for frame in frames[:2]:
             assert reference(frame, boxes, 49, 40) == tuple(comp[(40 * width + 49) * 4:(40 * width + 49) * 4 + 4])
-        print('PASS unavailable optical samples: exact original returned, even with bg_valid=1 behind unrelated opaque pixels', flush=True)
+        assert reference(frames[2], boxes, 49, 40) != tuple(comp[(40 * width + 49) * 4:(40 * width + 49) * 4 + 4])
+        self.oracle(frames[2], outputs[2], boxes,
+                    [(x, y) for x in range(39, 60, 3) for y in range(30, 51, 3)])
+        print('PASS unavailable optical samples: exact original without bg, validated backdrop replaces the footprint', flush=True)
 
     def clipping_coordinates(self):
         width, height = 131, 99
@@ -465,7 +469,7 @@ class Suite:
                           ((-25, -19, 105, 89), 2, -8),
                           ((-25, -19, 105, 89), 2, 24),
                           ((-25, -19, 105, 89), 2, 100)]
-        frames = [Frame(width, height, bytes(comp), layers, poison, level=level, bg_valid=1,
+        frames = [Frame(width, height, bytes(comp), layers, base, level=level, bg_valid=1,
                         blur_px=blur, boxes=[(rect, (17.0, 34.0, 1.0, 0.0))])
                   for rect, level, blur in specifications]
         outputs, boxes = self.dispatch('clipped-optical-coordinates', frames)

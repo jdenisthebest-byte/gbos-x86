@@ -877,9 +877,9 @@ def build_launcher_glass_overlay(cfg_default, cfg_night, key_pem, c_der_bytes, c
                     (
                         cfg_default,
                         {
-                            "taskbar_background": val_color(0x36EBF3FF),
-                        "transient_taskbar_background": val_color(0x36EBF3FF),
-                            "taskbar_background_dark": val_color(0x36111927),
+                            "taskbar_background": val_color(0x48EBF3FF),
+                        "transient_taskbar_background": val_color(0x48EBF3FF),
+                            "taskbar_background_dark": val_color(0x48111927),
                             "taskbar_stroke": val_color(0x96FFFFFF),
                             "blur_shade_panel_bg": val_color(0x22EBF3FF),
                             "blur_shade_panel_fallback": val_color(0x22EBF3FF),
@@ -889,9 +889,9 @@ def build_launcher_glass_overlay(cfg_default, cfg_night, key_pem, c_der_bytes, c
                     (
                         cfg_night,
                         {
-                            "taskbar_background": val_color(0x36111927),
-                        "transient_taskbar_background": val_color(0x36111927),
-                            "taskbar_background_dark": val_color(0x36111927),
+                            "taskbar_background": val_color(0x48111927),
+                        "transient_taskbar_background": val_color(0x48111927),
+                            "taskbar_background_dark": val_color(0x48111927),
                             "taskbar_stroke": val_color(0x78DCE8FF),
                             "blur_shade_panel_bg": val_color(0x26111927),
                             "blur_shade_panel_fallback": val_color(0x26111927),

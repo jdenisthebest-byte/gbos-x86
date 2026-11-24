@@ -18,7 +18,7 @@ void main() {
         center.a >= 254.0 / 255.0 && matches_taskbar_carrier(center, 1.0 / 255.0)) {
         // Launcher forces the paint alpha opaque. Write back the overlay's
         // translucent tint in premultiplied form before client composition.
-        const float opacity = 54.0 / 255.0;
+        const float opacity = 72.0 / 255.0;
         imageStore(u_out, p, vec4(center.rgb * opacity, opacity));
         return;
     }
