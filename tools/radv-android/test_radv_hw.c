@@ -785,13 +785,15 @@ int main(int argc, char **argv) {
         setenv("FIDEBOOK_FORCE_MBLUR", "launcher", 1);
         const uint32_t dark = 0xFF271911u, light = 0xFFFFF3EBu;
         const uint32_t icon = 0xFFF48542u, clear = 0;
-        for (int frame = 0; frame < 10; frame++) {
-            int mode = frame % 5;
+        for (int frame = 0; frame < 11; frame++) {
+            /* A full-window Launcher animation can contain the same colors as the dock. */
+            const int full_window = frame == 10;
+            int mode = full_window ? 2 : frame % 5;
             const int enabled = mode != 0;
             const int hwui = mode >= 3;
             const uint32_t external = mode == 4 ? VK_QUEUE_FAMILY_FOREIGN_EXT : VK_QUEUE_FAMILY_EXTERNAL;
             const uint32_t waits = mode == 2 ? 0 : 1;
-            const uint32_t dock_h = frame % 2 == 0 ? 64 : 88;
+            const uint32_t dock_h = full_window ? MH : (frame % 2 == 0 ? 64 : 88);
             m_ici.extent.height = dock_h;
             setenv("FIDEBOOK_TEST_NEXT_TAG", "4", 1);
             VK_CHECK(pfn_vkCreateImage(device, &m_ici, NULL, &simg));
@@ -849,7 +851,7 @@ int main(int argc, char **argv) {
             VkImageMemoryBarrier read_dock = {
                 VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
                 VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-                enabled && !hwui ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_GENERAL,
+                enabled && !hwui && !full_window ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_GENERAL,
                 VK_IMAGE_LAYOUT_GENERAL,
                 hwui ? external : VK_QUEUE_FAMILY_IGNORED,
                 hwui ? (uint32_t)gfx_qf : VK_QUEUE_FAMILY_IGNORED, simg, srange,
@@ -868,7 +870,17 @@ int main(int argc, char **argv) {
             }
             VK_CHECK(pfn_vkQueueSubmit(q0, 1, &present, VK_NULL_HANDLE));
             VK_CHECK(pfn_vkDeviceWaitIdle(device));
-            if (px[8] != clear || px[48] != icon ||
+            if (full_window) {
+                for (uint32_t y = 0; y < MH; y++) {
+                    for (uint32_t x = 0; x < MW; x++) {
+                        uint32_t expected = x < 32 ? clear : x < 64 ? icon : x < MW / 2 ? dark : light;
+                        if (px[y * MW + x] != expected) {
+                            fprintf(stderr, "FAIL: taskbar tint changed full-window Launcher pixel (%u,%u)\n", x, y);
+                            return 1;
+                        }
+                    }
+                }
+            } else if (px[8] != clear || px[48] != icon ||
                 px[80] != (enabled ? 0x36080504u : dark) ||
                 px[MW - 8] != (enabled ? 0x36363332u : light)) {
                 fprintf(stderr, "FAIL: taskbar alpha or icon changed incorrectly (glass=%d mode=%d waits=%u, dark=%08x, light=%08x)\n",

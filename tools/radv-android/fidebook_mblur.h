@@ -685,12 +685,15 @@ radv_QueueSignalReleaseImageANDROID(VkQueue _queue, uint32_t waitSemaphoreCount,
    uint32_t prod_tag = 0;
    bool mblur_on = fidebook_mblur_enabled_for_process(&prod_tag);
 
-   /* Always stamp NexusLauncher / SystemUI swapchain BOs so SurfaceFlinger Liquid Glass works
-    * even when motion blur is toggled off or when the taskbar buffer height < 256 px. */
-   if (image && prod_tag != 0)
+   /* Only a short Launcher strip is eligible for taskbar treatment. A
+    * full-window Launcher present can contain identical colors during fades. */
+   bool launcher_dock = image && prod_tag == FIDEBOOK_TAG_LAUNCHER &&
+                        image->vk.extent.width >= 200 && image->vk.extent.width <= 4096 &&
+                        image->vk.extent.height >= 36 && image->vk.extent.height <= 192;
+   if (image && (launcher_dock || prod_tag == FIDEBOOK_TAG_SYSUI))
       fidebook_stamp_producer_bo(device, image, prod_tag);
 
-   bool taskbar_glass = prod_tag == FIDEBOOK_TAG_LAUNCHER && fidebook_liquid_glass_level() > 0;
+   bool taskbar_glass = launcher_dock && fidebook_liquid_glass_level() > 0;
    if ((!mblur_on && !taskbar_glass) ||
        (!taskbar_glass && waitSemaphoreCount == 0) ||
        !image ||
