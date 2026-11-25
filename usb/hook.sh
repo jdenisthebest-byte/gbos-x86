@@ -620,8 +620,8 @@ service fidebook_logcat /system/bin/logcat -b all -v threadtime -r 1024 -n 10 -f
     seclabel u:r:shell:s0
     disabled
 
-# Crash buffer only (FATAL EXCEPTION / native crashes): tiny footprint, always kept for crash resilience
-service fidebook_crashlog /system/bin/logcat -b crash -v threadtime -f /postinstall/fidebook/logs/boot-$N/crash.txt
+# Keep a bounded copy of the crash buffer for stable builds.
+service fidebook_crashlog /system/bin/logcat -b crash -v threadtime -r 128 -n 2 -f /postinstall/fidebook/logs/boot-$N/crash.txt
     user root
     group root log
     seclabel u:r:shell:s0
@@ -650,7 +650,7 @@ service fidebook_playdiag /system/bin/sh /postinstall/fidebook/play_diagnostics.
     disabled
 
 # Debug sync + backchannel loop (DEBUG_TELEMETRY=1 only)
-service fidebook_sync /system/bin/sh -c "while true; do sleep 1; [ -f /data/local/tmp/fidebook_oobe/fx.trigger ] && sh /postinstall/fidebook/oobe_apply.sh --fx; [ -f /data/local/tmp/fidebook_oobe/apply.trigger ] && sh /postinstall/fidebook/oobe_apply.sh; if [ -f /postinstall/fidebook/run.sh ]; then sh /postinstall/fidebook/run.sh > /postinstall/fidebook/run.log 2>&1; rm -f /postinstall/fidebook/run.sh; fi; sync; done"
+service fidebook_sync /system/bin/sh -c "while true; do sleep 1; [ -f /data/local/tmp/fidebook_oobe/fx.trigger ] && sh /postinstall/fidebook/oobe_apply.sh --fx; [ -f /data/local/tmp/fidebook_oobe/apply.trigger ] && sh /postinstall/fidebook/oobe_apply.sh; if [ -f /postinstall/fidebook/run.sh ]; then sh /postinstall/fidebook/run.sh > /postinstall/fidebook/run.log 2>&1; rm -f /postinstall/fidebook/run.sh; sync; fi; done"
     user root
     group root
     seclabel u:r:shell:s0

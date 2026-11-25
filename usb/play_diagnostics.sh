@@ -17,6 +17,31 @@ sec() { echo; echo "---- $*"; }
 # Wait for the user unlock / GMS startup to settle, but keep the boot-1 margin small.
 sleep 30
 
+# Keep one small boot summary independent of the detailed service logs.
+# Write to a sibling file so readers see a complete snapshot.
+(
+  printf 'kernel=%s\n' "$(uname -r)"
+  printf 'kernel_build=%s\n' "$(uname -v)"
+  for property in sys.boot_completed ro.build.version.release init.svc.surfaceflinger \
+      ro.fidebook.gpu_mode ro.hwui.use_vulkan debug.renderengine.backend \
+      persist.fidebook.liquid_glass persist.fidebook.liquid_glass_level persist.fidebook.motion_blur; do
+    printf '%s=%s\n' "$property" "$(getprop "$property")"
+  done
+  current_user=$(timeout 4 am get-current-user 2>/dev/null)
+  printf 'current_android_user=%s\n' "${current_user:-unavailable}"
+  for overlay_user in 0 "$current_user"; do
+    case "$overlay_user" in ''|*[!0-9]*) continue;; esac
+    if [ "$overlay_user" = 0 ] && [ "${system_user_reported:-0}" = 1 ]; then continue; fi
+    [ "$overlay_user" != 0 ] || system_user_reported=1
+    printf '\nGlass overlays for Android user %s\n' "$overlay_user"
+    overlays=$(timeout 4 cmd overlay list --user "$overlay_user" 2>/dev/null) ||
+      printf '%s\n' 'Overlay service unavailable.'
+    printf '%s\n' "$overlays" | grep 'org\.fidebookos\.glass\.'
+  done
+  printf '\nStorage space in KiB\n'
+  df -k /postinstall /data
+) > "$L/boot-health.tmp" && mv -f "$L/boot-health.tmp" "$L/boot-health.txt"
+
 say "Play diagnostics: $(date)"
 echo "kernel: $(uname -a)"
 echo "fingerprint: $(getprop ro.build.fingerprint)"
