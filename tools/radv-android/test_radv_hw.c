@@ -1001,8 +1001,9 @@ int main(int argc, char **argv) {
         VkImage g_imgs[4] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
         VkDeviceMemory g_mems[4] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
         VkImageView g_views[4] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
-        /* 0=ClientTarget(3), 1=Launcher(1), 2=SystemUI(2), 3=LiveWallpaperBackdrop(4) */
-        const char *tags[4] = {"3", "1", "2", "4"};
+        /* Only the client target starts tagged. The panels get their tags
+         * from the producer's HWUI ownership handoff below. */
+        const char *tags[4] = {"3", "4", "4", "4"};
         for (int i = 0; i < 4; i++) {
             setenv("FIDEBOOK_TEST_NEXT_TAG", tags[i], 1);
             VkImageCreateInfo gici = {
@@ -1050,6 +1051,11 @@ int main(int argc, char **argv) {
             .imageExtent = {GW, GH, 1},
         };
         for (int i = 0; i < 4; i++) {
+            int panel = i == 1 || i == 2;
+            if (panel) {
+                unsetenv("FIDEBOOK_FORCE_COMPOSITOR");
+                setenv("FIDEBOOK_FORCE_MBLUR", i == 1 ? "launcher" : "systemui", 1);
+            }
             memcpy(gpx, src_bufs[i], gbytes);
             VK_CHECK(pfn_vkResetCommandBuffer(cb0, 0));
             VK_CHECK(pfn_vkBeginCommandBuffer(cb0, &begin_info));
@@ -1067,6 +1073,10 @@ int main(int argc, char **argv) {
                 ib.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
                 ib.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
                 ib.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                if (panel) {
+                    ib.srcQueueFamilyIndex = (uint32_t)gfx_qf;
+                    ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT;
+                }
                 pfn_vkCmdPipelineBarrier(cb0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                                          0, 0, NULL, 0, NULL, 1, &ib);
             }
@@ -1075,6 +1085,21 @@ int main(int argc, char **argv) {
             VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb0};
             VK_CHECK(pfn_vkQueueSubmit(q0, 1, &si, fence));
             VK_CHECK(pfn_vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ULL));
+            if (panel) {
+                unsetenv("FIDEBOOK_FORCE_MBLUR");
+                setenv("FIDEBOOK_FORCE_COMPOSITOR", "1", 1);
+                VK_CHECK(pfn_vkResetCommandBuffer(cb0, 0));
+                VK_CHECK(pfn_vkBeginCommandBuffer(cb0, &begin_info));
+                ib.srcQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT;
+                ib.dstQueueFamilyIndex = (uint32_t)gfx_qf;
+                ib.srcAccessMask = 0;
+                pfn_vkCmdPipelineBarrier(cb0, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                         0, 0, NULL, 0, NULL, 1, &ib);
+                VK_CHECK(pfn_vkEndCommandBuffer(cb0));
+                VK_CHECK(pfn_vkResetFences(device, 1, &fence));
+                VK_CHECK(pfn_vkQueueSubmit(q0, 1, &si, fence));
+                VK_CHECK(pfn_vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ULL));
+            }
         }
 
         /* Create 3 separate single-texture VkDescriptorSets (matching Skia GaneshVk cached GrVkImage sets!) */

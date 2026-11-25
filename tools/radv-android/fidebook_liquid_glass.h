@@ -971,15 +971,33 @@ radv_QueueSubmit2(VkQueue _queue, uint32_t submitCount, const VkSubmitInfo2 *pSu
    VK_FROM_HANDLE(radv_queue, queue, _queue);
    struct radv_device *device = radv_queue_device(queue);
 
-   if (submitCount > 0 && pSubmits && queue->state.qf == RADV_QUEUE_GENERAL &&
-       pSubmits[0].commandBufferInfoCount == 1) {
-      VK_FROM_HANDLE(radv_cmd_buffer, cb, pSubmits[0].pCommandBufferInfos[0].commandBuffer);
-      if (cb && cb->fidebook_hwui_target)
-         return fidebook_submit_hwui_dock(queue, submitCount, pSubmits, _fence);
+   /* HWUI hands off imported buffers without calling swapchain present.
+    * Publish the producing process for both full panels and the short dock
+    * before SurfaceFlinger can sample them. Only the dock needs a tint pass. */
+   const VkImageUsageFlags dock_usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+   uint32_t tag;
+   int proc = fidebook_get_proc_info(&tag);
+   if (pSubmits && queue->state.qf == RADV_QUEUE_GENERAL &&
+       (tag == FIDEBOOK_TAG_LAUNCHER || tag == FIDEBOOK_TAG_SYSUI)) {
+      for (uint32_t s = 0; s < submitCount; s++) {
+         if (pSubmits[s].flags & VK_SUBMIT_PROTECTED_BIT)
+            continue;
+         for (uint32_t c = 0; c < pSubmits[s].commandBufferInfoCount; c++) {
+            VK_FROM_HANDLE(radv_cmd_buffer, cb, pSubmits[s].pCommandBufferInfos[c].commandBuffer);
+            struct radv_image *image = cb ? cb->fidebook_hwui_target : NULL;
+            if (!image)
+               continue;
+            fidebook_stamp_producer_bo(device, image, tag);
+            if (tag == FIDEBOOK_TAG_LAUNCHER && image->vk.extent.height <= 192 &&
+                (image->vk.usage & dock_usage) == dock_usage &&
+                submitCount == 1 && pSubmits[s].commandBufferInfoCount == 1)
+               return fidebook_submit_hwui_dock(queue, submitCount, pSubmits, _fence);
+         }
+      }
    }
 
    if (submitCount == 0 || !pSubmits || queue->state.qf != RADV_QUEUE_GENERAL ||
-       fidebook_get_proc_info(NULL) != 2 || !device->fidebook_glass) {
+       proc != 2 || !device->fidebook_glass) {
       return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);
    }
 
