@@ -27,6 +27,7 @@
 #include "vk_common_entrypoints.h"
 #include "fidebook_mblur_spirv.h"
 
+#define FIDEBOOK_MBLUR_SLOTS        8u
 #define FIDEBOOK_BO_META_MAGIC      0xF1DE61A5u
 #define FIDEBOOK_TAG_NONE           0u
 #define FIDEBOOK_TAG_LAUNCHER       1u
@@ -51,6 +52,8 @@ struct fidebook_mblur_ctx {
    VkQueue owner_queue;
    uint32_t width;
    uint32_t height;
+   uint32_t frame_width;
+   uint32_t frame_height;
    uint32_t qf_index;
    uint64_t last_ns;
    uint32_t seq;
@@ -85,9 +88,9 @@ struct fidebook_mblur_ctx {
    VkImageView out_view;
 
    VkCommandPool cmd_pool;
-   VkCommandBuffer cmd_buf[2];
-   VkFence fence[2];
-   bool fence_submitted[2];
+   VkCommandBuffer cmd_buf[FIDEBOOK_MBLUR_SLOTS];
+   VkFence fence[FIDEBOOK_MBLUR_SLOTS];
+   bool fence_submitted[FIDEBOOK_MBLUR_SLOTS];
    bool hist_valid;
 };
 
@@ -296,12 +299,12 @@ fidebook_mblur_free_images(struct radv_device *device, struct fidebook_mblur_ctx
 
    /* Scratch images may only be destroyed once no submission can read them.
     * Wait without a timeout here: freeing in-flight memory is never safe. */
-   for (uint32_t s = 0; s < 2; s++) {
+   for (uint32_t s = 0; s < FIDEBOOK_MBLUR_SLOTS; s++) {
       if (ctx->fence_submitted[s] && ctx->fence[s] &&
           dt->WaitForFences(dev_h, 1, &ctx->fence[s], VK_TRUE, UINT64_MAX) != VK_SUCCESS)
          dt->DeviceWaitIdle(dev_h);
    }
-   ctx->fence_submitted[0] = ctx->fence_submitted[1] = false;
+   memset(ctx->fence_submitted, 0, sizeof(ctx->fence_submitted));
 
    if (ctx->cur_view) { dt->DestroyImageView(dev_h, ctx->cur_view, NULL); ctx->cur_view = VK_NULL_HANDLE; }
    if (ctx->hist_view) { dt->DestroyImageView(dev_h, ctx->hist_view, NULL); ctx->hist_view = VK_NULL_HANDLE; }
@@ -334,7 +337,7 @@ fidebook_mblur_device_finish(struct radv_device *device)
 
    fidebook_mblur_free_images(device, ctx);
 
-   for (int i = 0; i < 2; i++) {
+   for (uint32_t i = 0; i < FIDEBOOK_MBLUR_SLOTS; i++) {
       if (ctx->fence[i])
          dt->DestroyFence(dev_h, ctx->fence[i], NULL);
    }
@@ -517,37 +520,44 @@ fidebook_mblur_ensure_ready(struct radv_device *device, struct fidebook_mblur_ct
          .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
          .commandPool = ctx->cmd_pool,
          .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-         .commandBufferCount = 2,
+         .commandBufferCount = FIDEBOOK_MBLUR_SLOTS,
       };
       if (dt->AllocateCommandBuffers(dev_h, &cb_ai, ctx->cmd_buf) != VK_SUCCESS)
          goto fail;
 
       VkFenceCreateInfo fci = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-      if (dt->CreateFence(dev_h, &fci, NULL, &ctx->fence[0]) != VK_SUCCESS ||
-          dt->CreateFence(dev_h, &fci, NULL, &ctx->fence[1]) != VK_SUCCESS)
-         goto fail;
+      for (uint32_t slot = 0; slot < FIDEBOOK_MBLUR_SLOTS; slot++) {
+         if (dt->CreateFence(dev_h, &fci, NULL, &ctx->fence[slot]) != VK_SUCCESS)
+            goto fail;
+      }
    }
 
    if (ctx->qf_index != qf_index)
       return false;
 
-   if (ctx->width != w || ctx->height != h) {
+   /* Hover and menu transitions can alternate buffer extents. Keep a
+    * high-water allocation so those frames never drain the queue to resize. */
+   if (ctx->width < w || ctx->height < h) {
+      uint32_t capacity_w = MAX2(ctx->width, align(w, 128));
+      uint32_t capacity_h = MAX2(ctx->height, align(h, 64));
+      if (h <= 192)
+         capacity_h = MAX2(capacity_h, 192);
       fidebook_mblur_free_images(device, ctx);
-      r = fidebook_alloc_scratch_image(device, w, h,
+      r = fidebook_alloc_scratch_image(device, capacity_w, capacity_h,
                                        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
                                        &ctx->cur_img, &ctx->cur_mem, &ctx->cur_view);
       if (r != VK_SUCCESS) goto fail;
-      r = fidebook_alloc_scratch_image(device, w, h,
+      r = fidebook_alloc_scratch_image(device, capacity_w, capacity_h,
                                        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
                                        &ctx->hist_img, &ctx->hist_mem, &ctx->hist_view);
       if (r != VK_SUCCESS) goto fail;
-      r = fidebook_alloc_scratch_image(device, w, h,
+      r = fidebook_alloc_scratch_image(device, capacity_w, capacity_h,
                                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
                                        &ctx->out_img, &ctx->out_mem, &ctx->out_view);
       if (r != VK_SUCCESS) goto fail;
 
-      ctx->width = w;
-      ctx->height = h;
+      ctx->width = capacity_w;
+      ctx->height = capacity_h;
       ctx->hist_valid = false;
 
       VkDescriptorImageInfo di_cur = {VK_NULL_HANDLE, ctx->cur_view, VK_IMAGE_LAYOUT_GENERAL};
@@ -739,7 +749,7 @@ radv_QueueSignalReleaseImageANDROID(VkQueue _queue, uint32_t waitSemaphoreCount,
       }
    }
 
-   uint32_t slot = ctx->seq & 1;
+   uint32_t slot = ctx->seq % FIDEBOOK_MBLUR_SLOTS;
 
    if (ctx->fence_submitted[slot]) {
       /* A timeout or device loss means the command buffer may still be in
@@ -754,7 +764,11 @@ radv_QueueSignalReleaseImageANDROID(VkQueue _queue, uint32_t waitSemaphoreCount,
    }
 
    uint64_t now = fidebook_now_ns();
-   bool active_scroll_window = mblur_on && ctx->hist_valid && (now - ctx->last_ns) <= 95000000ULL;
+   bool active_scroll_window = mblur_on && ctx->hist_valid &&
+                               ctx->frame_width == w && ctx->frame_height == h &&
+                               (now - ctx->last_ns) <= 95000000ULL;
+   ctx->frame_width = w;
+   ctx->frame_height = h;
    ctx->last_ns = now;
    ctx->seq++;
 
@@ -934,8 +948,18 @@ fidebook_submit_hwui_dock(struct radv_queue *queue, uint32_t count, const VkSubm
    }
    ctx->owner_queue = handle;
 
-   uint32_t slot = ctx->seq % ARRAY_SIZE(ctx->cmd_buf);
-   if (ctx->fence_submitted[slot] && dt->GetFenceStatus(dev, ctx->fence[slot]) != VK_SUCCESS) {
+   uint32_t slot = ctx->seq % FIDEBOOK_MBLUR_SLOTS;
+   /* Keep tint consistent at peak load. A missed pass makes the dock
+    * opaque for that frame. Wait only if all command buffers are in flight. */
+   for (uint32_t i = 0; i < FIDEBOOK_MBLUR_SLOTS; i++) {
+      uint32_t candidate = (slot + i) % FIDEBOOK_MBLUR_SLOTS;
+      if (!ctx->fence_submitted[candidate] || dt->GetFenceStatus(dev, ctx->fence[candidate]) == VK_SUCCESS) {
+         slot = candidate;
+         break;
+      }
+   }
+   if (ctx->fence_submitted[slot] &&
+       dt->WaitForFences(dev, 1, &ctx->fence[slot], VK_TRUE, 1000000000ULL) != VK_SUCCESS) {
       simple_mtx_unlock(&ctx->mtx);
       return vk_common_QueueSubmit2(handle, count, submits, fence);
    }

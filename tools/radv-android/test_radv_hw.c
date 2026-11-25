@@ -781,26 +781,27 @@ int main(int argc, char **argv) {
 
         /* A real taskbar presentation is shorter than the motion-blur
          * minimum. Read the producer's buffer back before composition. */
-        const uint32_t dock_h = 64;
         VkDeviceSize previous_size = ireqs.size;
-        m_ici.extent.height = dock_h;
-        setenv("FIDEBOOK_TEST_NEXT_TAG", "4", 1);
-        VK_CHECK(pfn_vkCreateImage(device, &m_ici, NULL, &simg));
-        unsetenv("FIDEBOOK_TEST_NEXT_TAG");
-        pfn_vkGetImageMemoryRequirements(device, simg, &ireqs);
-        if (ireqs.size > previous_size || !(ireqs.memoryTypeBits & (1u << imai.memoryTypeIndex))) {
-            fprintf(stderr, "FAIL: Taskbar fixture needs different image memory\n");
-            return 1;
-        }
-        VK_CHECK(pfn_vkBindImageMemory(device, simg, simg_mem, 0));
         setenv("FIDEBOOK_FORCE_MBLUR", "launcher", 1);
         const uint32_t dark = 0xFF271911u, light = 0xFFFFF3EBu;
         const uint32_t icon = 0xFFF48542u, clear = 0;
-        for (int mode = 0; mode < 5; mode++) {
+        for (int frame = 0; frame < 10; frame++) {
+            int mode = frame % 5;
             const int enabled = mode != 0;
             const int hwui = mode >= 3;
             const uint32_t external = mode == 4 ? VK_QUEUE_FAMILY_FOREIGN_EXT : VK_QUEUE_FAMILY_EXTERNAL;
             const uint32_t waits = mode == 2 ? 0 : 1;
+            const uint32_t dock_h = frame % 2 == 0 ? 64 : 88;
+            m_ici.extent.height = dock_h;
+            setenv("FIDEBOOK_TEST_NEXT_TAG", "4", 1);
+            VK_CHECK(pfn_vkCreateImage(device, &m_ici, NULL, &simg));
+            unsetenv("FIDEBOOK_TEST_NEXT_TAG");
+            pfn_vkGetImageMemoryRequirements(device, simg, &ireqs);
+            if (ireqs.size > previous_size || !(ireqs.memoryTypeBits & (1u << imai.memoryTypeIndex))) {
+                fprintf(stderr, "FAIL: Taskbar fixture needs different image memory\n");
+                return 1;
+            }
+            VK_CHECK(pfn_vkBindImageMemory(device, simg, simg_mem, 0));
             setenv("FIDEBOOK_LIQUID_GLASS", enabled ? "1" : "0", 1);
             for (uint32_t y = 0; y < dock_h; y++) {
                 for (uint32_t x = 0; x < MW; x++)
@@ -874,11 +875,11 @@ int main(int argc, char **argv) {
                         enabled, mode, waits, px[80], px[MW - 8]);
                 return 1;
             }
+            pfn_vkDestroyImage(device, simg, NULL);
         }
-        puts("TaskbarAlpha: both swapchain and direct HWUI releases yield alpha 54/255, preserves icons and OFF restores opacity");
+        puts("TaskbarAlpha: alternating dock sizes preserve tint and icons across swapchain and direct HWUI releases");
         unsetenv("FIDEBOOK_LIQUID_GLASS");
         pfn_vkDestroySemaphore(device, render_sem, NULL);
-        pfn_vkDestroyImage(device, simg, NULL);
         pfn_vkFreeMemory(device, simg_mem, NULL);
         pfn_vkUnmapMemory(device, stage_mem);
         pfn_vkDestroyBuffer(device, stage_buf, NULL);

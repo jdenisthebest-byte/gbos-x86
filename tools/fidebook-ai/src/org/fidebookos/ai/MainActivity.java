@@ -21,7 +21,6 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
-import java.io.IOException;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
@@ -170,38 +169,86 @@ public final class MainActivity extends Activity {
         EditText endpoint = field(form, "API base URL", preferences.getString("endpoint", ""),
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         endpoint.setHint("https://provider.example/v1");
-        EditText model = field(form, "Model ID", preferences.getString("model", ""), InputType.TYPE_CLASS_TEXT);
         EditText key = field(form, "API key", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         key.setHint(preferences.contains("token") || hasSessionKey(preferences.getString("endpoint", "")) ? "A key is already set" : "Required");
+        EditText model = field(form, "Model ID", preferences.getString("model", ""), InputType.TYPE_CLASS_TEXT);
+        model.setHint("Exact ID from your provider");
+        Button discover = button("Find models", () -> {});
+        form.addView(discover);
+        TextView discoveryStatus = label("", 14);
+        discoveryStatus.setAccessibilityLiveRegion(TextView.ACCESSIBILITY_LIVE_REGION_POLITE);
+        form.addView(discoveryStatus);
+        ScrollView formScroll = new ScrollView(this);
+        formScroll.addView(form);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("OpenAI-compatible API")
-                .setView(form).setPositiveButton("Save", null)
+                .setView(formScroll).setPositiveButton("Save", null)
                 .setNeutralButton("Forget key", (d, w) -> { credentials.clear(); sessionKey = ""; chat.clear(); showProvider(); })
                 .setNegativeButton("Cancel", null).create();
         if (dialog.getWindow() != null) dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String address;
+        Button save = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        discover.setOnClickListener(v -> {
+            URI address = connectionAddress(endpoint);
+            if (address == null) return;
+            String token = connectionKey(key, address.toString());
+            if (token == null) return;
+
+            String temporary = hasSessionKey(address.toString()) ? sessionKey : "";
+            discover.setEnabled(false);
+            save.setEnabled(false);
+            endpoint.setEnabled(false);
+            key.setEnabled(false);
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(false);
+            discoveryStatus.setText("Looking up models at " + address.getHost() + "…");
+            new Thread(() -> {
+                List<AiClient.Model> models = null;
+                String problem = null;
+                String chosenKey = token.isEmpty() ? temporary : token;
+                if (chosenKey.isEmpty()) {
+                    try {
+                        chosenKey = credentials.read(address.toString());
+                        if (chosenKey.isEmpty()) problem = "Enter an API key for this endpoint.";
+                    } catch (Exception unavailable) {
+                        problem = "The saved key could not be opened. Re-enter your API key.";
+                    }
+                }
+                if (problem == null) {
+                    try {
+                        models = AiClient.listModels(address, chosenKey);
+                    } catch (Exception error) {
+                        problem = AiClient.describe(error);
+                    }
+                }
+                List<AiClient.Model> found = models;
+                String message = problem;
+                runOnUiThread(() -> {
+                    if (isDestroyed() || !dialog.isShowing()) return;
+                    discover.setEnabled(true);
+                    save.setEnabled(true);
+                    endpoint.setEnabled(true);
+                    key.setEnabled(true);
+                    dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(true);
+                    discoveryStatus.setText(message == null ? "Choose a model that supports text chat." : message);
+                    if (found != null) chooseModel(found, model);
+                });
+            }, "FideBook AI models").start();
+        });
+        save.setOnClickListener(v -> {
+            URI uri = connectionAddress(endpoint);
+            if (uri == null) return;
+            String address = uri.toString();
+            String modelId;
             try {
-                address = AiClient.completionUri(endpoint.getText().toString()).toString();
+                modelId = AiClient.modelId(model.getText().toString());
             } catch (IllegalArgumentException invalid) {
-                endpoint.setError("Enter a valid HTTPS API base URL.");
+                model.setError(invalid.getMessage());
                 return;
             }
-            String modelId = model.getText().toString().trim();
-            if (modelId.isEmpty()) {
-                model.setError("Enter the provider's model ID.");
-                return;
-            }
-            String token = key.getText().toString().trim();
-            boolean sameAddress = address.equals(preferences.getString("endpoint", ""));
-            if (token.isEmpty() && (!sameAddress || (!preferences.contains("token") && !hasSessionKey(address)))) {
-                key.setError("Enter an API key for this endpoint.");
-                return;
-            }
-            if (token.indexOf('\n') >= 0 || token.indexOf('\r') >= 0) {
-                key.setError("The API key must be a single line.");
-                return;
-            }
+            String token = connectionKey(key, address);
+            if (token == null) return;
+            discover.setEnabled(false);
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(false);
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
             dialog.setCancelable(false);
             new Thread(() -> {
@@ -220,6 +267,9 @@ public final class MainActivity extends Activity {
                             key.setError("Could not save connection settings.");
                             dialog.setCancelable(true);
                             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+                            discover.setEnabled(true);
+                            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(true);
+                            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);
                         });
                         return;
                     }
@@ -241,6 +291,55 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private URI connectionAddress(EditText endpoint) {
+        try {
+            return AiClient.completionUri(endpoint.getText().toString());
+        } catch (IllegalArgumentException invalid) {
+            endpoint.setError("Enter a valid HTTPS API base URL without a query or credentials.");
+            return null;
+        }
+    }
+
+    private String connectionKey(EditText key, String address) {
+        try {
+            String token = AiClient.apiKey(key.getText().toString());
+            boolean saved = address.equals(preferences.getString("endpoint", "")) && preferences.contains("token");
+            if (!token.isEmpty() || saved || hasSessionKey(address)) return token;
+            key.setError("Enter an API key for this endpoint.");
+        } catch (IllegalArgumentException invalid) {
+            key.setError(invalid.getMessage());
+        }
+        return null;
+    }
+
+    private void chooseModel(List<AiClient.Model> models, EditText field) {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        EditText search = new EditText(this);
+        search.setSingleLine(true);
+        search.setHint("Search models");
+        page.addView(search);
+        android.widget.ListView list = new android.widget.ListView(this);
+        ArrayAdapter<AiClient.Model> adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, models);
+        list.setAdapter(adapter);
+        page.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(280)));
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                adapter.getFilter().filter(text);
+            }
+            @Override public void afterTextChanged(android.text.Editable text) {}
+        });
+        AlertDialog picker = new AlertDialog.Builder(this).setTitle("Choose a model")
+                .setView(page).setNegativeButton("Cancel", null).create();
+        list.setOnItemClickListener((parent, row, position, id) -> {
+            AiClient.Model model = adapter.getItem(position);
+            if (model != null) field.setText(model.id);
+            picker.dismiss();
+        });
+        picker.show();
+    }
+
     private static JSONObject message(String role, String content) throws JSONException {
         return new JSONObject().put("role", role).put("content", content);
     }
@@ -255,8 +354,14 @@ public final class MainActivity extends Activity {
         String text = prompt.getText().toString().trim();
         if (text.isEmpty()) { prompt.setError("Enter text to send."); return; }
 
-        int tool = tools.getSelectedItemPosition();
-        String model = preferences.getString("model", "");
+        int tool = Math.max(0, tools.getSelectedItemPosition());
+        String model;
+        try {
+            model = AiClient.modelId(preferences.getString("model", ""));
+        } catch (IllegalArgumentException missing) {
+            connectionDialog();
+            return;
+        }
         String temporaryKey = hasSessionKey(endpoint) ? sessionKey : "";
         JSONObject turn;
         JSONArray messages = new JSONArray();
@@ -267,8 +372,8 @@ public final class MainActivity extends Activity {
                 for (int i = Math.max(0, chat.size() - 12); i < chat.size(); i++) messages.put(chat.get(i));
             }
             messages.put(turn);
-        } catch (Exception unavailable) {
-            status.setText("The saved key could not be opened. Re-enter it under API connection.");
+        } catch (JSONException invalid) {
+            status.setText("The prompt could not be prepared. Edit the text and try again.");
             return;
         }
 
@@ -298,27 +403,26 @@ public final class MainActivity extends Activity {
                     });
                     return;
                 }
-                String answer = AiClient.complete(URI.create(endpoint), key, model, messages);
+                AiClient.Answer answer = AiClient.complete(URI.create(endpoint), key, model, messages);
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
                     if (tool == 0) {
                         chat.add(turn);
-                        try { chat.add(message("assistant", answer)); }
+                        try { chat.add(message("assistant", answer.text)); }
                         catch (JSONException impossible) { chat.clear(); }
                         if (chat.size() > 12) chat.subList(0, chat.size() - 12).clear();
                         if (prompt.getText().toString().trim().equals(text)) prompt.setText("");
                     }
-                    result.setText(answer);
+                    result.setText(answer.text);
                     finishRequest();
                     showProvider();
+                    if (answer.truncated) status.setText("The model reached its output limit. The partial result is below.");
                 });
             } catch (Exception error) {
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
                     finishRequest();
-                    String detail = error instanceof IOException ? error.getMessage() : null;
-                    status.setText(detail != null && (detail.startsWith("The provider") || detail.startsWith("The response")
-                            || detail.startsWith("The model")) ? detail : "Could not complete the HTTPS request. Check the endpoint and model.");
+                    status.setText(AiClient.describe(error));
                 });
             }
         }, "FideBook AI request").start();
