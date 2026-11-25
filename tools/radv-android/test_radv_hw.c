@@ -1010,18 +1010,18 @@ int main(int argc, char **argv) {
             }
         }
 
-        VkImage g_imgs[4] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
-        VkDeviceMemory g_mems[4] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
-        VkImageView g_views[4] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
-        /* Explicit panel surfaces plus an ordinary full-screen Launcher buffer. */
-        const char *tags[4] = {"3", "1", "2", "4"};
-        for (int i = 0; i < 4; i++) {
+        VkImage g_imgs[5] = {0};
+        VkDeviceMemory g_mems[5] = {0};
+        VkImageView g_views[5] = {0};
+        /* Client target, panel overlays, full-screen Launcher backdrop, resized window. */
+        const char *tags[5] = {"3", "1", "2", "4", "4"};
+        for (int i = 0; i < 5; i++) {
             setenv("FIDEBOOK_TEST_NEXT_TAG", tags[i], 1);
             VkImageCreateInfo gici = {
                 .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
                 .imageType = VK_IMAGE_TYPE_2D,
                 .format = VK_FORMAT_R8G8B8A8_UNORM,
-                .extent = {GW, GH, 1},
+                .extent = {i == 4 ? GW - 32 : GW, GH, 1},
                 .mipLevels = 1,
                 .arrayLayers = 1,
                 .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -1055,13 +1055,13 @@ int main(int argc, char **argv) {
         }
 
         /* Upload ClientTarget, Launcher, SystemUI, and Live Wallpaper images */
-        const uint32_t *src_bufs[4] = {base_comp, ov_launch, ov_sysui, raw_bg};
+        const uint32_t *src_bufs[5] = {base_comp, ov_launch, ov_sysui, raw_bg, raw_bg};
         VkImageSubresourceRange grange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         VkBufferImageCopy gbic = {
             .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
             .imageExtent = {GW, GH, 1},
         };
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             /* Releasing a full-size Launcher backdrop must not label it as a glass panel. */
             int launcher_backdrop = i == 3;
             if (launcher_backdrop) {
@@ -1079,7 +1079,11 @@ int main(int argc, char **argv) {
             };
             pfn_vkCmdPipelineBarrier(cb0, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                                      0, 0, NULL, 0, NULL, 1, &ib);
-            pfn_vkCmdCopyBufferToImage(cb0, gstage, g_imgs[i], VK_IMAGE_LAYOUT_GENERAL, 1, &gbic);
+            VkBufferImageCopy upload = gbic;
+            upload.bufferRowLength = GW;
+            if (i == 4)
+                upload.imageExtent.width -= 32;
+            pfn_vkCmdCopyBufferToImage(cb0, gstage, g_imgs[i], VK_IMAGE_LAYOUT_GENERAL, 1, &upload);
             if (i != 0) {
                 ib.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
                 ib.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -1114,7 +1118,7 @@ int main(int argc, char **argv) {
             }
         }
 
-        /* Create 3 separate single-texture VkDescriptorSets (matching Skia GaneshVk cached GrVkImage sets!) */
+        /* Create separate single-texture VkDescriptorSets (matching Skia GaneshVk cached GrVkImage sets!) */
         VkSamplerCreateInfo samp_ci = {
             .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
             .magFilter = VK_FILTER_LINEAR,
@@ -1139,37 +1143,39 @@ int main(int argc, char **argv) {
         VkPipelineLayout spl = VK_NULL_HANDLE;
         VK_CHECK(pfn_vkCreatePipelineLayout(device, &spl_ci, NULL, &spl));
 
-        VkDescriptorPoolSize sps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3};
+        VkDescriptorPoolSize sps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4};
         VkDescriptorPoolCreateInfo sdp_ci = {
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-            .maxSets = 3,
+            .maxSets = 4,
             .poolSizeCount = 1,
             .pPoolSizes = &sps,
         };
         VkDescriptorPool sdp = VK_NULL_HANDLE;
         VK_CHECK(pfn_vkCreateDescriptorPool(device, &sdp_ci, NULL, &sdp));
-        VkDescriptorSetLayout sdsls[3] = {sdsl, sdsl, sdsl};
-        VkDescriptorSet sds[3] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+        VkDescriptorSetLayout sdsls[4] = {sdsl, sdsl, sdsl, sdsl};
+        VkDescriptorSet sds[4] = {0};
         VkDescriptorSetAllocateInfo sds_ai = {
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
             .descriptorPool = sdp,
-            .descriptorSetCount = 3,
+            .descriptorSetCount = 4,
             .pSetLayouts = sdsls,
         };
         VK_CHECK(pfn_vkAllocateDescriptorSets(device, &sds_ai, sds));
 
-        /* Update descriptor sets ONCE before Frame 1 (0=Wallpaper, 1=Launcher, 2=SystemUI) */
-        VkDescriptorImageInfo di_layers[3] = {
+        /* Cache descriptors for the wallpaper, Launcher, SystemUI and resized window. */
+        VkDescriptorImageInfo di_layers[4] = {
             {samp, g_views[3], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {samp, g_views[1], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {samp, g_views[2], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {samp, g_views[4], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         };
-        VkWriteDescriptorSet sw[3] = {
+        VkWriteDescriptorSet sw[4] = {
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, sds[0], 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &di_layers[0], NULL, NULL},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, sds[1], 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &di_layers[1], NULL, NULL},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, sds[2], 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &di_layers[2], NULL, NULL},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, sds[3], 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &di_layers[3], NULL, NULL},
         };
-        pfn_vkUpdateDescriptorSets(device, 3, sw, 0, NULL);
+        pfn_vkUpdateDescriptorSets(device, 4, sw, 0, NULL);
 
         VkRenderingAttachmentInfo col_att = {
             .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
@@ -1187,11 +1193,11 @@ int main(int argc, char **argv) {
         };
         VkSubmitInfo g_sub = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb0};
 
-        /* Frame 0 omits the backdrop despite having an updated descriptor.
+        /* Frame -1 binds a resized window and frame 0 omits the backdrop.
          * Frames 1 and 2 bind the same cached descriptor with different pixels. */
         uint32_t shifted_dock[16];
-        for (int frame = 0; frame < 3; frame++) {
-            if (frame != 0) {
+        for (int frame = -1; frame < 3; frame++) {
+            if (frame > 0) {
                 for (uint32_t y = 0; y < GH; y++)
                     for (uint32_t x = 0; x < GW; x++)
                         gpx[y * GW + x] = raw_bg[y * GW + (x + (frame == 1 ? 48 : 0)) % GW];
@@ -1230,7 +1236,9 @@ int main(int argc, char **argv) {
             pfn_vkCmdPipelineBarrier(cb0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                                      0, 0, NULL, 0, NULL, 1, &f_upb);
             pfn_vkCmdBeginRendering(cb0, &ri);
-            for (int li = frame == 0 ? 1 : 0; li < 3; li++)
+            if (frame == -1)
+                pfn_vkCmdBindDescriptorSets(cb0, VK_PIPELINE_BIND_POINT_GRAPHICS, spl, 0, 1, &sds[3], 0, NULL);
+            for (int li = frame <= 0 ? 1 : 0; li < 3; li++)
                 pfn_vkCmdBindDescriptorSets(cb0, VK_PIPELINE_BIND_POINT_GRAPHICS, spl, 0, 1, &sds[li], 0, NULL);
             pfn_vkCmdEndRendering(cb0);
             VK_CHECK(pfn_vkEndCommandBuffer(cb0));
@@ -1257,16 +1265,16 @@ int main(int argc, char **argv) {
                 VK_CHECK(pfn_vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ULL));
             }
 
-            if (frame == 0) {
+            if (frame <= 0) {
                 for (uint32_t y = 420; y < 460; y++) {
                     for (uint32_t x = 96; x < 544; x++) {
                         if (gpx[y * GW + x] != base_comp[y * GW + x]) {
-                            fprintf(stderr, "FAIL: Liquid Glass used an unbound backdrop\n");
+                            fprintf(stderr, "FAIL: Liquid Glass used a %s backdrop\n", frame < 0 ? "resized" : "missing");
                             return 1;
                         }
                     }
                 }
-                puts("LiquidGlassLive: unbound backdrop left opaque dock unchanged");
+                printf("LiquidGlassLive: %s backdrop left opaque dock unchanged\n", frame < 0 ? "resized" : "unbound");
             } else if (frame == 1) {
                 for (uint32_t i = 0; i < 16; i++)
                     shifted_dock[i] = gpx[440 * GW + 176 + 20 * i];
@@ -1418,7 +1426,7 @@ int main(int argc, char **argv) {
         pfn_vkDestroyDescriptorPool(device, sdp, NULL);
         pfn_vkDestroyDescriptorSetLayout(device, sdsl, NULL);
         pfn_vkDestroySampler(device, samp, NULL);
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             pfn_vkDestroyImageView(device, g_views[i], NULL);
             pfn_vkDestroyImage(device, g_imgs[i], NULL);
             pfn_vkFreeMemory(device, g_mems[i], NULL);

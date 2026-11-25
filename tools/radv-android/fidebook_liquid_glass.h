@@ -367,9 +367,9 @@ fidebook_glass_device_finish(struct radv_device *device)
 
 static void
 fidebook_glass_note_image_locked(struct radv_device *device, struct fidebook_glass_ctx *ctx,
-                                 struct radv_image *image)
+                                 struct radv_image *image, const struct radv_image *target)
 {
-   if (!image || ctx->in_submit || !fidebook_glass_image_eligible(image))
+   if (!image || image == target || ctx->in_submit || !fidebook_glass_image_eligible(image))
       return;
 
    /* Lazily refresh kernel amdgpu BO umd_metadata tag in case producer stamped after first import */
@@ -398,16 +398,11 @@ fidebook_glass_note_image_locked(struct radv_device *device, struct fidebook_gla
       if (ctx->pending_count < FIDEBOOK_GLASS_MAX_PEND)
          ctx->pending_ov[ctx->pending_count++] = image;
    } else if (tag == 0 && image->fidebook_is_ahb &&
-              image->vk.extent.width >= 600 && image->vk.extent.height >= 400) {
-      /* Wallpaper / maximized window drawn below the overlays in THIS frame.
-       * Keep the largest candidate so a small app buffer (thumbnail, PiP)
-       * never replaces the panel-sized layer the dock sits on. */
-      uint64_t new_area = (uint64_t)image->vk.extent.width * image->vk.extent.height;
-      uint64_t cur_area = ctx->pending_bg
-                             ? (uint64_t)ctx->pending_bg->vk.extent.width * ctx->pending_bg->vk.extent.height
-                             : 0;
-      if (!ctx->pending_bg || new_area >= cur_area)
-         ctx->pending_bg = image;
+              image->vk.extent.width >= 600 && image->vk.extent.height >= 400 &&
+              image->vk.extent.width == target->vk.extent.width &&
+              image->vk.extent.height == target->vk.extent.height) {
+      /* A resized window has no known screen-space mapping here. */
+      ctx->pending_bg = image;
    }
 }
 
@@ -421,7 +416,7 @@ fidebook_glass_resolve_samples(struct radv_device *device, struct fidebook_glass
       uint64_t id = cmd_buf->fidebook_sampled_ids[sample];
       for (uint32_t i = 0; i < FIDEBOOK_GLASS_MAX_LIVE; i++) {
          if (ctx->live_ids[i] == id && ctx->live_imgs[i]) {
-            fidebook_glass_note_image_locked(device, ctx, ctx->live_imgs[i]);
+            fidebook_glass_note_image_locked(device, ctx, ctx->live_imgs[i], cmd_buf->fidebook_client_target);
             break;
          }
       }
@@ -702,20 +697,8 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
    if (ov_cnt == 0)
       return VK_NULL_HANDLE;
 
-   /* Accept only a near-panel-sized backdrop from this composition; anything
-    * smaller is an app layer, not what lies behind the dock. */
    struct radv_image *bg_src = ctx->pending_bg;
-   int bg_swizzle = 0;
-   if (bg_src) {
-      if (bg_src == target_img || !fidebook_glass_image_eligible(bg_src) ||
-          (uint64_t)bg_src->vk.extent.width * 4 < (uint64_t)w * 3 ||
-          (uint64_t)bg_src->vk.extent.height * 4 < (uint64_t)h * 3 ||
-          bg_src->vk.extent.width > 4096 || bg_src->vk.extent.height > 4096) {
-         bg_src = NULL;
-      } else if (bg_src->vk.format != target_img->vk.format) {
-         bg_swizzle = 1; /* scratch keeps the target's byte order */
-      }
-   }
+   int bg_swizzle = bg_src && bg_src->vk.format != target_img->vk.format;
 
    if (!fidebook_glass_ensure_ready(device, ctx, qf_index, w, h))
       return VK_NULL_HANDLE;
@@ -815,23 +798,8 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
     * already holds the carrier (and on partial redraw last frame's glass),
     * which would feed back into itself. */
    if (bg_src) {
-      uint32_t bw = bg_src->vk.extent.width;
-      uint32_t bh = bg_src->vk.extent.height;
-      VkImage bg_h = radv_image_to_handle(bg_src);
-      if (bw == w && bh == h) {
-         dt->CmdCopyImage(cb, bg_h, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                          ctx->bg_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &full_copy);
-      } else {
-         VkImageBlit bg_blit = {
-            .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-            .srcOffsets = {{0, 0, 0}, {(int32_t)bw, (int32_t)bh, 1}},
-            .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-            .dstOffsets = {{0, 0, 0}, {(int32_t)w, (int32_t)h, 1}},
-         };
-         dt->CmdBlitImage(cb, bg_h, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                          ctx->bg_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                          1, &bg_blit, VK_FILTER_LINEAR);
-      }
+      dt->CmdCopyImage(cb, radv_image_to_handle(bg_src), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       ctx->bg_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &full_copy);
    }
 
    VkClearColorValue zero_col = {{0.0f, 0.0f, 0.0f, 0.0f}};
