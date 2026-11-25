@@ -1001,9 +1001,8 @@ int main(int argc, char **argv) {
         VkImage g_imgs[4] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
         VkDeviceMemory g_mems[4] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
         VkImageView g_views[4] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
-        /* Only the client target starts tagged. The panels get their tags
-         * from the producer's HWUI ownership handoff below. */
-        const char *tags[4] = {"3", "4", "4", "4"};
+        /* Explicit panel surfaces plus an ordinary full-screen Launcher buffer. */
+        const char *tags[4] = {"3", "1", "2", "4"};
         for (int i = 0; i < 4; i++) {
             setenv("FIDEBOOK_TEST_NEXT_TAG", tags[i], 1);
             VkImageCreateInfo gici = {
@@ -1051,10 +1050,11 @@ int main(int argc, char **argv) {
             .imageExtent = {GW, GH, 1},
         };
         for (int i = 0; i < 4; i++) {
-            int panel = i == 1 || i == 2;
-            if (panel) {
+            /* Releasing a full-size Launcher backdrop must not label it as a glass panel. */
+            int launcher_backdrop = i == 3;
+            if (launcher_backdrop) {
                 unsetenv("FIDEBOOK_FORCE_COMPOSITOR");
-                setenv("FIDEBOOK_FORCE_MBLUR", i == 1 ? "launcher" : "systemui", 1);
+                setenv("FIDEBOOK_FORCE_MBLUR", "launcher", 1);
             }
             memcpy(gpx, src_bufs[i], gbytes);
             VK_CHECK(pfn_vkResetCommandBuffer(cb0, 0));
@@ -1073,7 +1073,7 @@ int main(int argc, char **argv) {
                 ib.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
                 ib.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
                 ib.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                if (panel) {
+                if (launcher_backdrop) {
                     ib.srcQueueFamilyIndex = (uint32_t)gfx_qf;
                     ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT;
                 }
@@ -1085,7 +1085,7 @@ int main(int argc, char **argv) {
             VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb0};
             VK_CHECK(pfn_vkQueueSubmit(q0, 1, &si, fence));
             VK_CHECK(pfn_vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ULL));
-            if (panel) {
+            if (launcher_backdrop) {
                 unsetenv("FIDEBOOK_FORCE_MBLUR");
                 setenv("FIDEBOOK_FORCE_COMPOSITOR", "1", 1);
                 VK_CHECK(pfn_vkResetCommandBuffer(cb0, 0));

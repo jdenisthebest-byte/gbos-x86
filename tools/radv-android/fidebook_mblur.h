@@ -115,17 +115,10 @@ fidebook_get_proc_info(uint32_t *out_tag)
       return 2;
    }
    const char *force_mblur = getenv("FIDEBOOK_FORCE_MBLUR");
-   if (force_mblur) {
-      uint32_t tag = 0;
-      if (strcmp(force_mblur, "launcher") == 0)
-         tag = FIDEBOOK_TAG_LAUNCHER;
-      else if (strcmp(force_mblur, "systemui") == 0)
-         tag = FIDEBOOK_TAG_SYSUI;
-      if (tag || strcmp(force_mblur, "1") == 0) {
-         if (out_tag)
-            *out_tag = tag;
-         return 1;
-      }
+   if (force_mblur && (strcmp(force_mblur, "1") == 0 || strcmp(force_mblur, "launcher") == 0)) {
+      if (out_tag)
+         *out_tag = strcmp(force_mblur, "launcher") == 0 ? FIDEBOOK_TAG_LAUNCHER : 0;
+      return 1;
    }
 
    pid_t cur_pid = getpid();
@@ -885,7 +878,7 @@ fidebook_note_hwui_release(struct radv_cmd_buffer *cmd, const VkDependencyInfo *
 {
    uint32_t tag;
    if (dep->imageMemoryBarrierCount == 0 || fidebook_get_proc_info(&tag) != 1 ||
-       (tag != FIDEBOOK_TAG_LAUNCHER && tag != FIDEBOOK_TAG_SYSUI))
+       tag != FIDEBOOK_TAG_LAUNCHER)
       return;
 
    for (uint32_t n = 0; n < dep->imageMemoryBarrierCount; n++) {
@@ -901,9 +894,11 @@ fidebook_note_hwui_release(struct radv_cmd_buffer *cmd, const VkDependencyInfo *
           image->vk.samples != VK_SAMPLE_COUNT_1_BIT || image->vk.array_layers != 1 ||
           image->vk.mip_levels != 1 || image->vk.image_type != VK_IMAGE_TYPE_2D ||
           !(image->vk.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) ||
+          (image->vk.usage & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) !=
+             (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
           (image->vk.format != VK_FORMAT_R8G8B8A8_UNORM && image->vk.format != VK_FORMAT_B8G8R8A8_UNORM) ||
           image->vk.extent.width < 200 || image->vk.extent.width > 4096 ||
-          image->vk.extent.height < 36 || image->vk.extent.height > 4096 ||
+          image->vk.extent.height < 36 || image->vk.extent.height > 192 ||
           b->newLayout == VK_IMAGE_LAYOUT_UNDEFINED ||
           b->subresourceRange.aspectMask != VK_IMAGE_ASPECT_COLOR_BIT ||
           b->subresourceRange.baseMipLevel != 0 || b->subresourceRange.baseArrayLayer != 0)
@@ -929,6 +924,7 @@ fidebook_submit_hwui_dock(struct radv_queue *queue, uint32_t count, const VkSubm
       return vk_common_QueueSubmit2(handle, count, submits, fence);
 
    struct radv_image *image = cmd->fidebook_hwui_target;
+   fidebook_stamp_producer_bo(device, image, FIDEBOOK_TAG_LAUNCHER);
    if (fidebook_liquid_glass_level() <= 0)
       return vk_common_QueueSubmit2(handle, count, submits, fence);
    if (!device->fidebook_mblur) {

@@ -747,6 +747,16 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
    VkImage target_h = radv_image_to_handle(target_img);
    VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 
+   /* Scratch images and the detector buffer are shared by all in-flight slots.
+    * Finish the previous pass before reusing any of that storage. */
+   VkMemoryBarrier reuse = {
+      .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+      .srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+      .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+   };
+   dt->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                          0, 1, &reuse, 0, NULL, 0, NULL);
+
    /* 1. Transition target_img, bg_src & overlay sources to TRANSFER_SRC and scratch images to TRANSFER_DST */
    VkImageMemoryBarrier pre_b[4 + FIDEBOOK_GLASS_MAX_OV * 2];
    uint32_t nb = 0;
@@ -833,8 +843,16 @@ fidebook_glass_record_cb(struct radv_device *device, struct fidebook_glass_ctx *
       int32_t dst_y = (oh < h / 2 && chosen[i]->fidebook_tag == FIDEBOOK_TAG_LAUNCHER)
                          ? (int32_t)(h - oh)
                          : 0;
-      if (ow < w || oh < h)
+      if (ow < w || oh < h) {
          dt->CmdClearColorImage(cb, ctx->ov_img[i], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero_col, 1, &range);
+         VkMemoryBarrier cleared = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+         };
+         dt->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                0, 1, &cleared, 0, NULL, 0, NULL);
+      }
 
       VkImageCopy ov_copy = {
          .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
@@ -971,33 +989,15 @@ radv_QueueSubmit2(VkQueue _queue, uint32_t submitCount, const VkSubmitInfo2 *pSu
    VK_FROM_HANDLE(radv_queue, queue, _queue);
    struct radv_device *device = radv_queue_device(queue);
 
-   /* HWUI hands off imported buffers without calling swapchain present.
-    * Publish the producing process for both full panels and the short dock
-    * before SurfaceFlinger can sample them. Only the dock needs a tint pass. */
-   const VkImageUsageFlags dock_usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-   uint32_t tag;
-   int proc = fidebook_get_proc_info(&tag);
-   if (pSubmits && queue->state.qf == RADV_QUEUE_GENERAL &&
-       (tag == FIDEBOOK_TAG_LAUNCHER || tag == FIDEBOOK_TAG_SYSUI)) {
-      for (uint32_t s = 0; s < submitCount; s++) {
-         if (pSubmits[s].flags & VK_SUBMIT_PROTECTED_BIT)
-            continue;
-         for (uint32_t c = 0; c < pSubmits[s].commandBufferInfoCount; c++) {
-            VK_FROM_HANDLE(radv_cmd_buffer, cb, pSubmits[s].pCommandBufferInfos[c].commandBuffer);
-            struct radv_image *image = cb ? cb->fidebook_hwui_target : NULL;
-            if (!image)
-               continue;
-            fidebook_stamp_producer_bo(device, image, tag);
-            if (tag == FIDEBOOK_TAG_LAUNCHER && image->vk.extent.height <= 192 &&
-                (image->vk.usage & dock_usage) == dock_usage &&
-                submitCount == 1 && pSubmits[s].commandBufferInfoCount == 1)
-               return fidebook_submit_hwui_dock(queue, submitCount, pSubmits, _fence);
-         }
-      }
+   if (submitCount > 0 && pSubmits && queue->state.qf == RADV_QUEUE_GENERAL &&
+       pSubmits[0].commandBufferInfoCount == 1) {
+      VK_FROM_HANDLE(radv_cmd_buffer, cb, pSubmits[0].pCommandBufferInfos[0].commandBuffer);
+      if (cb && cb->fidebook_hwui_target)
+         return fidebook_submit_hwui_dock(queue, submitCount, pSubmits, _fence);
    }
 
    if (submitCount == 0 || !pSubmits || queue->state.qf != RADV_QUEUE_GENERAL ||
-       proc != 2 || !device->fidebook_glass) {
+       fidebook_get_proc_info(NULL) != 2 || !device->fidebook_glass) {
       return vk_common_QueueSubmit2(_queue, submitCount, pSubmits, _fence);
    }
 
@@ -1092,7 +1092,18 @@ radv_QueueSubmit2(VkQueue _queue, uint32_t submitCount, const VkSubmitInfo2 *pSu
    mod_submits[match_s].commandBufferInfoCount = orig_cb_cnt + 1;
    mod_submits[match_s].pCommandBufferInfos = mod_cbs;
 
-   /* The caller's fence and semaphores are passed through untouched. When the
+   /* A color-output signal can precede the appended compute and copy. HWC
+    * must receive its release fence only after the final target write. */
+   uint32_t signal_count = pSubmits[match_s].signalSemaphoreInfoCount;
+   STACK_ARRAY(VkSemaphoreSubmitInfo, signals, MAX2(signal_count, 1));
+   for (uint32_t i = 0; i < signal_count; i++) {
+      signals[i] = pSubmits[match_s].pSignalSemaphoreInfos[i];
+      signals[i].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+   }
+   if (signal_count)
+      mod_submits[match_s].pSignalSemaphoreInfos = signals;
+
+   /* When the
     * caller supplied a fence, the slot's completion record is a fence-only
     * submit right after it: Vulkan signals it once all previously submitted
     * work on this queue (including the glass command buffer) has completed. */
@@ -1119,6 +1130,7 @@ radv_QueueSubmit2(VkQueue _queue, uint32_t submitCount, const VkSubmitInfo2 *pSu
       simple_mtx_unlock(&ctx->mtx);
    }
 
+   STACK_ARRAY_FINISH(signals);
    STACK_ARRAY_FINISH(mod_cbs);
    STACK_ARRAY_FINISH(mod_submits);
    return res;
