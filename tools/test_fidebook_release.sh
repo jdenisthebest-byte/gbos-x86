@@ -353,12 +353,12 @@ flags		: fpu vme avx avx2 avx512f
 EOF
 sed -n '/^# --- FideBookOS 1.25 multi-partition build.prop/,/^fidebook_rewrite_partition_prop "\${NEWROOT/p' "$ROOT/usb/hook.sh" | grep -v '^fidebook_rewrite_partition_prop "\${NEWROOT' > "$NB_T/prop.sh"
 (
-  CPUINFO="$NB_T/cpu_amd" PROP_NOBIND=1 DEV_NAME="FideBook"
+  CPUINFO="$NB_T/cpu_amd" PROP_NOBIND=1 DEV_NAME="FideBook" GPU_HW_RADV=1
   . "$NB_T/prop.sh"
   fidebook_rewrite_partition_prop "$NB_T/src_system.prop" "$NB_T/out_amd.prop" system
 )
 (
-  CPUINFO="$NB_T/cpu_intel_avx512" PROP_NOBIND=1 DEV_NAME="FideBook"
+  CPUINFO="$NB_T/cpu_intel_avx512" PROP_NOBIND=1 DEV_NAME="FideBook" GPU_HW_RADV=0
   . "$NB_T/prop.sh"
   fidebook_rewrite_partition_prop "$NB_T/src_system.prop" "$NB_T/out_intel.prop" system
 )
@@ -369,6 +369,12 @@ if grep -q '^ro.build.display.id=FideBookOS 1.25$' "$NB_T/out_amd.prop" \
   ok "ARM64 mobile apps + 1.25 branding: switches AMD Ryzen to libndk_translation.so (Berberis) & sets FideBookOS 1.25"
 else
   bad "ARM64 native bridge / 1.25 build.prop rewrite failed"; cat "$NB_T/out_amd.prop"
+fi
+if grep -qx 'ro.surface_flinger.enable_layer_caching=false' "$NB_T/out_amd.prop" \
+   && grep -qx 'ro.surface_flinger.enable_layer_caching=true' "$NB_T/out_intel.prop"; then
+  ok "Liquid Glass: RADV keeps the original composition layers"
+else
+  bad "Liquid Glass: incorrect SurfaceFlinger layer caching policy"
 fi
 
 # 4. Laptop Webcam Auto-Config (Acer Chicony 04f2:b79c + UVC discovery + VAAPI JPEG disable on AMD)
